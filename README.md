@@ -1,9 +1,9 @@
 # Phantasmaria
 
-A zero-external-asset, keyboard-only 2.5D PBR floating-temple combat whitebox
-built on [`hierro`](../hierro). Gameplay remains pure 2D on the XZ plane; only
-the render sync layer lifts `(x, y)` to `(x, height, y)` and adds visual-only
-height, spiral lift and foreground parallax.
+A zero-external-asset, keyboard-only 2.5D combat game rebuilt as a sharp
+Noita-style 2D pixel world with an iridescent demon-lord-tower backdrop. The
+gameplay plane is still pure 2D (`Position2D` / `Velocity2D`); the renderer no
+longer uses `hierro::scene`, 3D meshes, PBR lights or a 3D camera.
 
 ## Build
 
@@ -13,11 +13,11 @@ cmake --build build
 ./build/phantasmaria
 ```
 
-The build defaults to `Release` so it runs without the Vulkan validation
-layer. A sibling `../hierro` checkout is preferred; otherwise CMake fetches
-`gh:levinion/hierro#main` through CPM. Hierro embeds its shaders/font and this
-project embeds its custom additive mana-cloud Slang shader, so no `.spv`, font,
-art or audio files need copying.
+The build configures `HIERRO_BUILD_SCENE=OFF` and links only
+`hierro::core`, `hierro::window`, `hierro`, `hierro::scene2d`, `hierro::ui`,
+`hierro::debug` and `hierro::audio`. Release is the default so the local loader
+does not need the Vulkan validation layer. A sibling `../hierro` checkout is
+preferred, otherwise CMake fetches `gh:levinion/hierro#main` through CPM.
 
 ## Source layout
 
@@ -25,67 +25,65 @@ art or audio files need copying.
 src/phantasmaria/
   main.cpp
   core/        game_types.hpp, utils.hpp, game_util.{hpp,cpp}
-  arena/       arena_plugin.{hpp,cpp}, procedural_textures.{hpp,cpp}
-  mana/        mana_plugin.{hpp,cpp}, particle_plugin.{hpp,cpp},
-               mana_cloud.{hpp,cpp}, mana_cloud.slang
+  arena/       arena_plugin.{hpp,cpp}, pixel_draw.hpp,
+               pixel_art.{hpp,cpp}, pixel_canvas.{hpp,cpp},
+               tower_bg.{hpp,cpp,slang}
+  mana/        mana_plugin.{hpp,cpp}, particle_plugin.{hpp,cpp}
   combat/      combat_plugin.{hpp,cpp}, chant_plugin.{hpp,cpp},
                tag_plugin.{hpp,cpp}, game_combat.cpp
   ui/          hud_plugin.{hpp,cpp}
   audio/       audio_synth.{hpp,cpp}
 ```
 
-`target_include_directories(... PRIVATE src)` is the only include root.
+All headers sit next to their implementations under `src/phantasmaria/`; there
+is no top-level `include/`.
+
+## Render pipeline
+
+- `Sprite2dPlugin({ .hdr_target = true })` owns the bindless pixel canvas,
+  anchors, additive glow followers and `Particle2dPlugin` bursts.
+- `TowerBgPlugin` renders `TowerBgMaterial` into `scene2d.hdr` before the sprite
+  pass, then `PostProcess2dPlugin` applies exposure, bloom and tone mapping.
+  The early custom pass is deliberate: Material2dPlugin's stock HDR pass uses
+  `eLoad` and cannot be ordered ahead of Sprite2d without a render-graph cycle.
+- The arena is a 480 x 270 `TextureFilter::eNearest` CPU canvas covering an
+  80 x 45 world-unit stage. A 16:9 camera follows the player with a slight lag;
+  the tower shader receives the camera position for parallax and the current
+  wave/pollution for the red-black corruption transition.
+- The static canvas contains purple crystal brickwork, gold inlay, a checker
+  floor and a central sigil. Every frame the dynamic canvas is rebuilt with
+  actor shadows, recursively grown emerald/rose fractal plants, 64 x 64 radial
+  mana light and pixel sparks, then uploaded with `update_texture`.
+- The backdrop uses deep violet / indigo, rose, cyber-cyan and amber aurora
+  bands, gothic side towers, star trails and giant rotating magic circles.
+
+## Art and audio
+
+Everything is generated at startup:
+
+- 24 x 24 player / striker / caster sprites and 24 x 32 ivory-purple-gold chess
+  anchor sprites, all nearest-filtered;
+- 64 x 64 radial mana texture, spell orbs, fractal plants and crystals;
+- short mono PCM SFX synthesized at runtime.
+
+The only shader file compiled into the executable is
+`arena/tower_bg.slang`; the engine embeds its own scene2d/UI shaders.
 
 ## Controls
 
 | Input | Action |
 | --- | --- |
-| `WASD` / arrows | Short flash teleport (spends captured mana, 0.15s i-frames) |
-| `F G H J K L` | Prefix-match a glowing tag and warp-strike / safe-warp to it |
-| `Space` | Sword arc (interrupts casts, spends weapon durability) |
-| `Shift` | 0.25s parry window. Perfect-parries physical attacks; spells break guard |
+| `WASD` / arrows | Flash teleport (spends captured mana, 0.15s i-frames) |
+| `F G H J K L` | Prefix-match a glowing tag and warp-strike / safe-warp |
+| `Space` | Sword arc |
+| `Shift` | 0.25s parry window |
 | `1` / `2` / `3` | Switch Pyre / Volt / Verdant |
 | `Tab` or `/` | Enter chant mode |
-| letters | Type the current true-word. `1` / `2` picks a revealed branch |
-| `Space` (chant) | Release the spell at the current tier |
+| letters | Type the true word; `1` / `2` selects a branch |
+| `Space` (chant) | Release the spell |
 | `Esc` / arrows (chant) | Abort and detonate the gathered mana |
 | `R` | Reweave after death |
-| `F1` | Toggle native `Hierro Debug`; Mana and Particle panels are first |
-
-## Systems
-
-- `ArenaPlugin`: 44 x 32 m wet-basalt playfield on a thick five-tier floating
-  foundation, broken parapets, a near-side stair flight, midground arches and
-  toppled drums, a far abyss of bobbing obsidian monoliths and dim fractal
-  halos, plus low foreground fragments. The roughly 37-degree camera follows
-  with a slight lag.
-- `procedural_textures`: startup-generated 512 x 512 albedo (sRGB), normal
-  (linear Unorm) and metallic-roughness (linear Unorm) maps. The height field
-  combines large slab bricks, fbm grain and sparse puddles; roughness is
-  0.58-0.78 dry and 0.08-0.18 in wet pockets.
-- `ManaPlugin` / `ParticlePlugin`: 1,100-particle pool, spatial grid,
-  Lennard-Jones repulsion, mana wells/producers, purity mix, `TaskPool`
-  parallel force integration and debug panels. Particles use camera-facing
-  additive billboards with a radial soft-light shader, per-particle Y drift and
-  a chant-driven rising spiral.
-- `ManaCloudPlugin`: custom bindless Slang pass ordered after TAA and before
-  bloom/tonemap, with additive blending and depth writes disabled.
-- `TagPlugin`: stable shortest prefix-unambiguous `fghjkl` labels projected in
-  world space through `hierro::ui`.
-- `ChantPlugin`: dynamic three-word chants, compressed Volt vocabulary,
-  branch modifiers, rising PCM tones, tiered mana compression and miscasts.
-- `CombatPlugin`: flash, sword, parry, warp strikes, spell clash, two enemy
-  archetypes, waves, weapon shatter/reforge, death/restart.
-- `HudPlugin`: native glass HUD, weapon durability, chant strip, projected tags,
-  enemy health/cast bars, higher-contrast controls legend and game-over overlay.
-
-All audio is synthesized into short mono PCM buffers at startup and played with
-`hierro::AudioEngine::play_pcm`. The temple textures, monoliths, arches,
-fractal plants, mana glows and rubble are generated at runtime; there are no
-external art/audio assets.
-
-Element cycle used by spell clashes: Fire > Verdant > Volt > Fire (1.35x
-advantage); Void is neutral.
+| `F1` | Toggle Hierro Debug; Mana, Particle and Canvas 2D panels |
 
 ## Capture harness
 
@@ -95,5 +93,4 @@ advantage); Void is neutral.
 ```
 
 `--debug-ui` opens the debug overlay, `--demo-warp` adds a tag warp-strike,
-`--demo-reset` exercises `R` restart, and the capture is written as a binary PPM
-after the requested frame.
+`--demo-reset` exercises restart, and captures are written as binary PPM.

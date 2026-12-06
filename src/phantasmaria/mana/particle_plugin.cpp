@@ -2,13 +2,14 @@
 
 #include "phantasmaria/core/game_types.hpp"
 #include "phantasmaria/core/game_util.hpp"
-#include "phantasmaria/mana/mana_cloud.hpp"
+#include "phantasmaria/arena/arena_plugin.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/debug_panel.hpp>
 #include <hierro/core/task_pool.hpp>
 #include <hierro/core/time.hpp>
 #include <hierro/core/world.hpp>
+#include <hierro/scene2d/components_2d.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -186,18 +187,21 @@ void move_and_animate(hierro::World& world) {
     }
     particle.lift *= std::exp(-0.72f * dt);
     const float phase = elapsed * 2.15f + particle.seed * game::kTau;
-    if (auto* height = registry.try_get<VisualHeight>(entity); height) {
-      height->value = 0.18f + particle.seed * 0.72f + std::sin(phase) * 0.16f + particle.lift;
-    }
     if (auto* offset = registry.try_get<RenderOffset2D>(entity); offset) {
       const float orbit = particle.lift * 0.48f;
       offset->x = std::cos(phase * 1.37f) * orbit;
       offset->y = std::sin(phase * 1.37f) * orbit;
-      offset->height = 0.f;
+      offset->height = 0.07f + std::sin(phase) * 0.10f + particle.lift;
     }
     if (auto* scale = registry.try_get<VisualScale>(entity); scale) {
       const float pulse = 1.f + std::sin(phase * 1.6f) * 0.12f;
-      scale->value = (0.55f + particle.energy * 0.18f) * pulse;
+      scale->value = (0.42f + particle.energy * 0.12f) * pulse;
+    }
+    if (auto* purity = registry.try_get<ManaPurity>(entity); purity) {
+      if (auto* sprite = registry.try_get<hierro::Sprite>(entity); sprite) {
+        sprite->color = game::mana_color(purity->corruption);
+        sprite->visible = false;
+      }
     }
     if (particle.age > 70.f) {
       // Very old free mana condenses back into the wellsprings over time.
@@ -207,10 +211,8 @@ void move_and_animate(hierro::World& world) {
         if (auto* pool = world.try_resource<ManaPool>(); pool && pool->active > 0) {
           --pool->active;
         }
-        if (auto* renderer =
-              registry.try_get<hierro::MaterialMesh<ManaCloudMaterial>>(entity);
-            renderer) {
-          renderer->visible = false;
+        if (auto* sprite = registry.try_get<hierro::Sprite>(entity); sprite) {
+          sprite->visible = false;
         }
       }
     }
@@ -224,7 +226,7 @@ std::string_view ParticlePlugin::name() const {
 }
 
 std::vector<hierro::PluginId> ParticlePlugin::requires_plugins() const {
-  return { hierro::plugin_id<ManaCloudPlugin>() };
+  return { hierro::plugin_id<ArenaPlugin>() };
 }
 
 hierro::Status ParticlePlugin::build(hierro::App& app) {
@@ -235,9 +237,9 @@ hierro::Status ParticlePlugin::build(hierro::App& app) {
   app.add_system(
     hierro::Stage::Startup,
     [](hierro::World& world) -> hierro::Status {
-      auto* cloud = world.try_resource<ManaCloudAssets>();
-      if (!cloud || !cloud->quad.valid()) {
-        return hierro::FailedPrecondition("particle pool requires mana cloud assets");
+      auto* assets = world.try_resource<ArenaAssets>();
+      if (!assets || !assets->glow.valid()) {
+        return hierro::FailedPrecondition("particle pool requires generated pixel art");
       }
       auto& registry = world.registry();
       auto& pool = world.ensure_resource<ManaPool>();
@@ -247,15 +249,17 @@ hierro::Status ParticlePlugin::build(hierro::App& app) {
           Position2D {},
           Velocity2D {},
           RenderOffset2D {},
-          VisualHeight { 0.25f },
           VisualScale { 0.62f },
-          hierro::Transform::from_xyz(0.f, 0.25f, 0.f),
-          hierro::MaterialMesh<ManaCloudMaterial> {
-            cloud->quad,
-            cloud->materials[0],
-            false,
+          hierro::Transform2d {},
+          hierro::Sprite {
+            .texture = assets->glow,
+            .size = { 0.38f, 0.38f },
+            .color = { 0.14f, 1.0f, 1.22f, 0.115f },
+            .z_order = 18.f,
+            .flip_y = true,
+            .visible = false,
+            .blend = hierro::BlendMode::eAdditive,
           },
-          hierro::Billboard { hierro::BillboardMode::Spherical },
           ManaParticle {},
           ManaPurity {}
         );

@@ -1,4 +1,5 @@
 #include "phantasmaria/core/game_util.hpp"
+#include "phantasmaria/arena/pixel_canvas.hpp"
 
 #include <hierro/core/world.hpp>
 
@@ -134,6 +135,8 @@ void damage_player(
       { 0.65f, 0.95f, 1.f, 0.95f },
       0.42f
     );
+    spawn_effect_burst(world, player_point, { 1.6f, 1.7f, 1.9f, 0.85f }, 48, 7.5f, 0.8f);
+    spawn_screen_flash(world, { 1.f, 0.98f, 0.86f, 0.34f }, 0.12f);
     if (source != entt::null) {
       auto* enemy = registry.try_get<Enemy>(source);
       auto* enemy_position = registry.try_get<Position2D>(source);
@@ -245,6 +248,8 @@ void shatter_weapon(hierro::World& world, Inventory& inventory, int slot) {
   add_ring(world, center, 0.18f, 0.5f, 7.5f, { 1.f, 0.72f, 0.35f, 0.9f }, 0.7f);
   add_ring(world, center, 0.9f, 0.3f, 4.2f, { 0.7f, 0.95f, 1.f, 0.8f }, 0.46f);
   add_arc(world, center, 0.6f, 0.f, 2.2f, kTau * 0.5f, { 1.f, 0.85f, 0.4f, 0.8f }, 0.35f);
+  spawn_effect_burst(world, center, { 1.8f, 1.1f, 0.35f, 0.9f }, 64, 9.f, 0.9f);
+  spawn_effect_burst(world, center, { 0.6f, 1.5f, 1.8f, 0.8f }, 32, 6.f, 0.7f);
   add_shake(world, 1.3f);
   play_sfx(world, Sfx::MagicBoom, 0.9f);
   play_sfx(world, Sfx::Miscast, 0.6f);
@@ -300,6 +305,8 @@ void warp_to_tag(hierro::World& world, entt::entity target) {
   }
   add_ring(world, old_position, 0.2f, 0.3f, 1.4f, { 0.5f, 1.f, 1.f, 0.8f }, 0.3f);
   add_ring(world, landing, 0.2f, 0.2f, 2.2f, { 0.7f, 1.f, 1.f, 0.9f }, 0.35f);
+  spawn_effect_burst(world, old_position, { 0.35f, 1.4f, 1.7f, 0.8f }, 24, 4.8f, 0.6f);
+  spawn_effect_burst(world, landing, { 1.4f, 0.35f, 1.5f, 0.8f }, 36, 6.2f, 0.7f);
   play_sfx(world, Sfx::Flash, 0.65f);
   (void)inventory;
 
@@ -461,6 +468,7 @@ void cast_chant_spell(hierro::World& world) {
     0.22f
   );
   add_ring(world, center, 0.2f, 0.35f, 5.5f, { 0.65f, 0.95f, 1.f, 0.8f }, 0.5f);
+  spawn_effect_burst(world, center, { 0.6f, 1.4f, 1.8f, 0.85f }, 24 + tier * 16, 5.f + float(tier) * 1.5f, 0.8f);
   add_shake(world, 0.35f + 0.18f * float(tier));
   play_sfx(world, Sfx::MagicBoom, 0.7f + 0.1f * float(tier));
   session->active = false;
@@ -593,8 +601,14 @@ void reset_run(hierro::World& world) {
     assignment->last_target = entt::null;
   }
   if (auto* rig = world.try_resource<CameraRig>(); rig) {
-    rig->focus = { 0.f, 0.f, 0.f };
+    rig->focus = { 0.f, 0.f };
     rig->shake = 0.f;
+  }
+  if (auto* flash = world.try_resource<ScreenFlash>(); flash) {
+    flash->life = 0.f;
+  }
+  if (auto* canvas = world.try_resource<PixelCanvas>(); canvas) {
+    canvas->sparks.clear();
   }
   reset_mana_field(world);
   seed_mana_field(world);

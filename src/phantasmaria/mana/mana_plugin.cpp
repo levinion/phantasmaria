@@ -2,7 +2,6 @@
 
 #include "phantasmaria/core/game_types.hpp"
 #include "phantasmaria/core/game_util.hpp"
-#include "phantasmaria/mana/mana_cloud.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/debug_panel.hpp>
@@ -199,7 +198,6 @@ void update_player_mana(hierro::World& world) {
 
   if (tuning && grid && time && tuning->corruption_rate > 0.f) {
     const float rate = tuning->corruption_rate * 3.6f * std::max(time->delta_seconds, 0.f);
-    auto* cloud = world.try_resource<ManaCloudAssets>();
     for (const auto& ref : grid->refs) {
       auto* purity = registry.try_get<ManaPurity>(ref.entity);
       auto* particle = registry.try_get<ManaParticle>(ref.entity);
@@ -207,14 +205,6 @@ void update_player_mana(hierro::World& world) {
         continue;
       }
       purity->corruption = std::min(1.f, purity->corruption + rate);
-      if (cloud) {
-        const int bucket = purity->corruption < 0.12f ? 0
-          : (purity->corruption < 0.42f ? 1 : (purity->corruption < 0.72f ? 2 : 3));
-        if (auto* renderer = registry.try_get<hierro::MaterialMesh<ManaCloudMaterial>>(ref.entity);
-            renderer) {
-          renderer->material = cloud->materials[static_cast<std::size_t>(bucket)];
-        }
-      }
     }
   }
 }

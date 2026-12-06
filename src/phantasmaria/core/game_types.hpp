@@ -1,6 +1,7 @@
 #pragma once
 
-#include <hierro/scene/components.hpp>
+#include <hierro/core/handle.hpp>
+#include <hierro/render/texture.hpp>
 
 #include <array>
 #include <cstddef>
@@ -36,10 +37,6 @@ struct Velocity2D {
   float vy = 0.f; // world Z velocity
 };
 
-struct VisualHeight {
-  float value = 0.9f;
-};
-
 struct VisualScale {
   float value = 1.f;
 };
@@ -58,8 +55,8 @@ struct Follow2D {
 // mana clouds for the Y-rising spiral and foreground parallax props.
 struct RenderOffset2D {
   float x = 0.f;
-  float y = 0.f; // logical Z offset
-  float height = 0.f;
+  float y = 0.f;
+  float height = 0.f; // visual-only screen-up lift
 };
 
 // ---------------------------------------------------------------------------
@@ -324,41 +321,36 @@ struct SpellProjectile {
 // ---------------------------------------------------------------------------
 
 struct ArenaAssets {
-  hierro::MeshHandle floor {};
-  hierro::MeshHandle cube {};
-  hierro::MeshHandle sphere {};
-  hierro::MeshHandle cylinder {};
-  hierro::MeshHandle capsule {};
-  hierro::MeshHandle torus {};
-  hierro::MeshHandle plant {};
-  hierro::MeshHandle player {};
-  hierro::MeshHandle striker {};
-  hierro::MeshHandle caster {};
-
-  hierro::MaterialHandle basalt {};
-  hierro::MaterialHandle pillar {};
-  hierro::MaterialHandle ruin {};
-  hierro::MaterialHandle base {};
-  hierro::MaterialHandle foreground {};
-  hierro::MaterialHandle abyss_stone {};
-  hierro::MaterialHandle abyss_glow_cool {};
-  hierro::MaterialHandle abyss_glow_violet {};
-  hierro::MaterialHandle player_mat {};
-  hierro::MaterialHandle striker_mat {};
-  hierro::MaterialHandle caster_mat {};
-  hierro::MaterialHandle plant_mat {};
-  hierro::MaterialHandle spell_fire {};
-  hierro::MaterialHandle spell_volt {};
-  hierro::MaterialHandle spell_verdant {};
-  hierro::MaterialHandle spell_void {};
+  hierro::TextureHandle player {};
+  hierro::TextureHandle striker {};
+  hierro::TextureHandle caster {};
+  hierro::TextureHandle anchor {};
+  hierro::TextureHandle spell_fire {};
+  hierro::TextureHandle spell_volt {};
+  hierro::TextureHandle spell_verdant {};
+  hierro::TextureHandle spell_void {};
+  hierro::TextureHandle glow {};
+  hierro::TextureHandle spark {};
 };
 
 struct CameraRig {
   entt::entity camera = entt::null;
-  glm::vec3 focus { 0.f };
+  glm::vec2 focus { 0.f };
   float shake = 0.f;
   float elapsed = 0.f;
 };
+
+struct ScreenFlash {
+  glm::vec4 color { 1.f };
+  float life = 0.f;
+  float max_life = 1.f;
+};
+
+struct FxBurst {
+  float life = 1.f;
+};
+
+struct PlayerAuraTag {};
 
 struct EffectLine {
   glm::vec3 a { 0.f };
@@ -398,6 +390,7 @@ struct Effects {
 struct FractalPlant {
   float growth = 1.f;
   bool temporary = false;
+  uint32_t seed = 0x51ed270bu;
 };
 
 struct PlantTag {};
@@ -412,19 +405,5 @@ struct SpawnedLight {
 struct Rng {
   uint32_t state = 0x2f6e2b1u;
 };
-
-// Decorative abyss layer only. It has no Position2D/Velocity2D and never
-// participates in the 2D logic plane.
-struct AbyssDecoration {
-  glm::vec3 origin { 0.f };
-  float bob_amplitude = 0.5f;
-  float bob_speed = 0.25f;
-  float phase = 0.f;
-  float spin_speed = 0.04f;
-  float tilt_x = 0.f;
-  float tilt_z = 0.f;
-};
-
-struct UnitMeshTag {};
 
 } // namespace phantasmaria

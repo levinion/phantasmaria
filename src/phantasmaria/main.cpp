@@ -1,25 +1,26 @@
 #include "phantasmaria/arena/arena_plugin.hpp"
+#include "phantasmaria/arena/tower_bg.hpp"
 #include "phantasmaria/combat/chant_plugin.hpp"
 #include "phantasmaria/combat/combat_plugin.hpp"
+#include "phantasmaria/combat/tag_plugin.hpp"
 #include "phantasmaria/core/game_types.hpp"
 #include "phantasmaria/core/game_util.hpp"
-#include "phantasmaria/mana/mana_cloud.hpp"
-#include "phantasmaria/ui/hud_plugin.hpp"
-#include "phantasmaria/mana/mana_cloud.hpp"
 #include "phantasmaria/mana/mana_plugin.hpp"
 #include "phantasmaria/mana/particle_plugin.hpp"
-#include "phantasmaria/combat/tag_plugin.hpp"
+#include "phantasmaria/ui/hud_plugin.hpp"
 
+#include <hierro/audio/audio_plugin.hpp>
 #include <hierro/core/app.hpp>
 #include <hierro/core/debug_panel.hpp>
 #include <hierro/core/input.hpp>
+#include <hierro/core/plugin_group.hpp>
 #include <hierro/core/status.hpp>
 #include <hierro/core/time.hpp>
-#include <hierro/default_plugins.hpp>
+#include <hierro/debug/debug_overlay_plugin.hpp>
 #include <hierro/hierro.hpp>
 #include <hierro/render/render_plugin.hpp>
-#include <hierro/scene/post/post_process_plugin.hpp>
-#include <hierro/scene/render_data.hpp>
+#include <hierro/render/shader_hot_reload_plugin.hpp>
+#include <hierro/scene2d.hpp>
 #include <hierro/ui/ui_render_plugin.hpp>
 
 #include <cstdint>
@@ -285,11 +286,15 @@ int main(int argc, char** argv) {
     }
   }
 
-  auto plugin_config = hierro::DefaultPlugins::configure();
-  if (headless) {
-    plugin_config.headless(1600, 900);
-  } else {
-    plugin_config.window(
+  const hierro::ImageId output_target = capture.path.empty()
+    ? hierro::SWAPCHAIN_ID
+    : hierro::ImageId { 1 };
+
+  hierro::App app;
+  app.add_plugins(hierro::MinimalPlugins {})
+    .add_plugin<hierro::ShaderHotReloadPlugin>();
+  if (!headless) {
+    app.add_plugin<hierro::WindowPlugin>(
       hierro::WindowConfig {
         .width = 1600,
         .height = 900,
@@ -297,37 +302,44 @@ int main(int argc, char** argv) {
       }
     );
   }
-  auto default_plugins = plugin_config.renderer(hierro::MainRendererMode::Deferred)
-                           .aa(hierro::AntiAliasingMode::Taa)
-                           .ssr(true)
-                           .ssgi(false)
-                           .post_process(true, true)
-                           .debug_ui(true)
-                           .build();
-
-  hierro::App app;
-  // Register the arena before the default group: its ScenePlugin dependency
-  // still forces it to build after the scene registry, but its PostUpdate sync
-  // is registered before TransformPlugin's dependency order.
-  app.add_plugin<phantasmaria::ArenaPlugin>();
+  app.add_plugin<hierro::RenderPlugin>(
+    hierro::RenderConfig {
+      .width = 1600,
+      .height = 900,
+      .headless_format = hierro::Format::eR8G8B8A8Srgb,
+    }
+  );
   if (!capture.path.empty()) {
+    // Add the fixed readback target before Sprite2d's HDR target so ImageId 1
+    // remains the stable output used by PostProcess2d and the UI overlay.
     app.add_plugin<CaptureTargetPlugin>();
-    hierro::PostProcessConfig post;
-    post.output_target = hierro::ImageId { 1 };
-    post.output_color_name = "capture.final";
-    default_plugins.set<hierro::PostProcessPlugin>(post);
-    hierro::UiRenderConfig ui;
-    ui.target = hierro::ImageId { 1 };
-    default_plugins.set<hierro::UiRenderPlugin>(ui);
   }
-  app.add_plugins(std::move(default_plugins))
-    .add_plugin<phantasmaria::ManaCloudPlugin>()
-    .add_plugin<phantasmaria::ManaPlugin>()
-    .add_plugin<phantasmaria::ParticlePlugin>()
-    .add_plugin<phantasmaria::TagPlugin>()
-    .add_plugin<phantasmaria::ChantPlugin>()
-    .add_plugin<phantasmaria::CombatPlugin>()
-    .add_plugin<phantasmaria::HudPlugin>();
+  app.add_plugin<hierro::Sprite2dPlugin>(
+    hierro::Sprite2dConfig {
+      .target = output_target,
+      .clear_color = { 0.015f, 0.004f, 0.04f, 1.f },
+      .hdr_target = true,
+    }
+  );
+  app.add_plugin<hierro::Gizmos2dPlugin>();
+  app.add_plugin<hierro::Particle2dPlugin>();
+  app.add_plugin<hierro::PostProcess2dPlugin>(
+    hierro::PostProcess2dConfig { .target = output_target }
+  );
+  app.add_plugin<hierro::UiRenderPlugin>(
+    hierro::UiRenderConfig { .target = output_target }
+  );
+  app.add_plugin<hierro::DebugOverlayPlugin>();
+  app.add_plugin<hierro::AudioPlugin>();
+
+  app.add_plugin<phantasmaria::ArenaPlugin>();
+  app.add_plugin<phantasmaria::TowerBgPlugin>();
+  app.add_plugin<phantasmaria::ManaPlugin>();
+  app.add_plugin<phantasmaria::ParticlePlugin>();
+  app.add_plugin<phantasmaria::TagPlugin>();
+  app.add_plugin<phantasmaria::ChantPlugin>();
+  app.add_plugin<phantasmaria::CombatPlugin>();
+  app.add_plugin<phantasmaria::HudPlugin>();
   if (!capture.path.empty()) {
     app.add_plugin<CapturePlugin>(std::move(capture), demo, debug_ui, demo_warp, demo_wave, demo_reset);
   }

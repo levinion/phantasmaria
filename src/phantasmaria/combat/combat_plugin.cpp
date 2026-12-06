@@ -1,5 +1,6 @@
 #include "phantasmaria/combat/combat_plugin.hpp"
 
+#include "phantasmaria/arena/arena_plugin.hpp"
 #include "phantasmaria/core/game_types.hpp"
 #include "phantasmaria/core/game_util.hpp"
 
@@ -7,8 +8,7 @@
 #include <hierro/core/input.hpp>
 #include <hierro/core/time.hpp>
 #include <hierro/core/world.hpp>
-#include <hierro/scene/components.hpp>
-#include <hierro/scene/gizmos_3d_plugin.hpp>
+#include <hierro/scene2d/components_2d.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -34,37 +34,31 @@ void spawn_player(hierro::World& world) {
   const auto entity = world.spawn(
     Position2D { 0.f, 0.f },
     Velocity2D {},
-    VisualHeight { 0.96f },
     VisualScale { 1.f },
     Facing2D { 0.f, false, 0.f },
-    hierro::Transform::from_xyz(0.f, 0.96f, 0.f),
-    hierro::MeshRenderer { assets->player, assets->player_mat, true },
-    hierro::PointLight {
-      .color = { 0.24f, 0.8f, 1.f },
-      .intensity = 2.2f,
-      .range = 5.8f,
-    },
     PlayerTag {},
     Player {},
     PlayerMana {},
     ManaWell { .intensity = 6.8f, .capture_radius = 5.2f },
     game::make_inventory()
   );
-  (void)entity;
+  world.spawn(
+    Position2D { 0.f, 0.f },
+    hierro::Transform2d {},
+    hierro::Sprite {
+      .texture = assets->glow,
+      .size = { 2.3f, 2.3f },
+      .color = { 0.2f, 1.0f, 1.2f, 0.12f },
+      .z_order = 24.f,
+      .flip_y = true,
+      .blend = hierro::BlendMode::eAdditive,
+    },
+    Follow2D { .target = entity },
+    PlayerAuraTag {},
+    RenderOffset2D { .height = 0.18f }
+  );
 }
 
-void update_player_light(hierro::World& world, entt::entity player_entity, float time) {
-  auto& registry = world.registry();
-  auto* light = registry.try_get<hierro::PointLight>(player_entity);
-  auto* player = registry.try_get<Player>(player_entity);
-  if (!light || !player) {
-    return;
-  }
-  const glm::vec3 pure { 0.24f, 0.8f, 1.f };
-  const glm::vec3 corrupt { 1.f, 0.12f, 0.5f };
-  light->color = glm::mix(pure, corrupt, player->corruption);
-  light->intensity = 2.1f + std::sin(time * 3.1f) * 0.35f + player->corruption * 1.3f;
-}
 
 void tick_player_timers(hierro::World& world) {
   auto* time = world.try_resource<hierro::Time>();
@@ -106,7 +100,6 @@ void tick_player_timers(hierro::World& world) {
       }
     }
   }
-  update_player_light(world, player_entity, float(time->elapsed_seconds));
 }
 
 void flash_player(hierro::World& world, glm::vec2 direction) {
@@ -156,6 +149,8 @@ void flash_player(hierro::World& world, glm::vec2 direction) {
   }
   game::add_ring(world, old_position, 0.18f, 0.2f, 1.25f, { 0.4f, 0.95f, 1.f, 0.65f }, 0.24f);
   game::add_ring(world, landing, 0.18f, 0.2f, 1.6f, { 0.65f, 1.f, 1.f, 0.7f }, 0.28f);
+  game::spawn_effect_burst(world, old_position, { 0.35f, 1.3f, 1.6f, 0.8f }, 18, 4.2f, 0.55f);
+  game::spawn_effect_burst(world, landing, { 1.4f, 0.4f, 1.6f, 0.8f }, 22, 5.2f, 0.6f);
   play_sfx(world, Sfx::Flash, 0.55f);
 }
 
@@ -244,6 +239,14 @@ void sword_attack(hierro::World& world) {
     { 0.8f, 1.f, 1.f, 0.75f },
     0.16f
   );
+  game::spawn_effect_burst(
+    world,
+    center + glm::vec2(std::cos(facing), std::sin(facing)) * 2.1f,
+    { 2.0f, 1.5f, 0.45f, 0.85f },
+    26,
+    5.5f,
+    0.6f
+  );
   play_sfx(world, Sfx::Sword, 0.62f);
   game::add_shake(world, 0.1f);
 }
@@ -275,6 +278,7 @@ void start_parry(hierro::World& world) {
     { 0.5f, 0.9f, 1.f, 0.7f },
     0.2f
   );
+  game::spawn_effect_burst(world, { position->x, position->y }, { 1.2f, 1.8f, 2.2f, 0.7f }, 14, 2.8f, 0.45f);
   play_sfx(world, Sfx::ParryReady, 0.28f);
 }
 
@@ -347,65 +351,30 @@ void process_player_actions(hierro::World& world) {
   }
 }
 
-void draw_cast_ring(
-  hierro::World& world,
-  const Position2D& position,
-  const Enemy& enemy
-) {
-  auto* gizmos = world.try_resource<hierro::Gizmos3d>();
-  if (!gizmos) {
-    return;
-  }
-  const float y = 3.18f;
-  const float radius = 0.48f + 0.12f * float(std::max(1, enemy.cast_tier));
-  const glm::vec4 color = enemy.cast_tier >= 2 ? glm::vec4(1.f, 0.62f, 0.18f, 0.95f)
-                                               : glm::vec4(0.9f, 0.22f, 1.f, 0.95f);
-  constexpr int segments = 32;
-  glm::vec3 previous {
-    position.x + radius, y, position.y,
-  };
-  for (int i = 1; i <= segments; ++i) {
-    const float angle = game::kTau * float(i) / float(segments);
-    const glm::vec3 current {
-      position.x + std::cos(angle) * radius,
-      y,
-      position.y + std::sin(angle) * radius,
-    };
-    const float fraction = float(i) / float(segments);
-    auto faded = color;
-    faded.a *= fraction <= std::clamp(enemy.cast_progress, 0.f, 1.f) ? 1.f : 0.16f;
-    gizmos->line(previous, current, faded);
-    previous = current;
-  }
-  // Tier II gets a second orbit to read at a glance.
-  if (enemy.cast_tier >= 2) {
-    previous = { position.x + radius * 1.45f, y + 0.08f, position.y };
-    for (int i = 1; i <= segments; ++i) {
-      const float angle = -game::kTau * float(i) / float(segments);
-      const glm::vec3 current {
-        position.x + std::cos(angle) * radius * 1.45f,
-        y + 0.08f,
-        position.y + std::sin(angle) * radius * 1.45f,
-      };
-      gizmos->line(previous, current, glm::vec4(color.x, color.y, color.z, 0.32f));
-      previous = current;
-    }
-  }
-}
 
-void update_enemy_light(hierro::World& world, entt::entity entity, const Enemy& enemy) {
-  auto* light = world.registry().try_get<hierro::PointLight>(entity);
-  if (!light) {
+void update_enemy_visual(hierro::World& world, entt::entity entity, const Enemy& enemy) {
+  auto* sprite = world.registry().try_get<hierro::Sprite>(entity);
+  if (!sprite) {
     return;
   }
   if (enemy.kind == EnemyKind::Striker) {
-    light->color = { 1.f, 0.16f, 0.05f };
-    light->intensity = enemy.state == EnemyState::Windup ? 6.5f
-      : (enemy.state == EnemyState::Dash ? 3.4f : 1.2f);
+    if (enemy.state == EnemyState::Windup) {
+      sprite->color = { 2.4f, 0.62f, 0.16f, 1.f };
+    } else if (enemy.state == EnemyState::Dash) {
+      sprite->color = { 1.8f, 0.35f, 0.10f, 1.f };
+    } else if (enemy.state == EnemyState::Stunned) {
+      sprite->color = { 1.0f, 0.9f, 1.15f, 1.f };
+    } else {
+      sprite->color = { 1.f, 1.f, 1.f, 1.f };
+    }
   } else {
-    light->color = enemy.state == EnemyState::Cast ? glm::vec3(0.92f, 0.2f, 1.f)
-                                                   : glm::vec3(0.55f, 0.17f, 1.f);
-    light->intensity = enemy.state == EnemyState::Cast ? 7.5f : 2.4f;
+    if (enemy.state == EnemyState::Cast) {
+      sprite->color = { 2.2f, 0.5f, 2.8f, 1.f };
+    } else if (enemy.state == EnemyState::Stunned) {
+      sprite->color = { 1.0f, 0.75f, 1.2f, 1.f };
+    } else {
+      sprite->color = { 1.f, 0.95f, 1.15f, 1.f };
+    }
   }
 }
 
@@ -537,7 +506,7 @@ void step_enemy_ai(hierro::World& world) {
       enemy.state = EnemyState::Stunned;
       velocity = {};
       commit();
-      update_enemy_light(world, entity, enemy);
+      update_enemy_visual(world, entity, enemy);
       if (enemy.stun <= 0.f) {
         enemy.state = EnemyState::Approach;
         enemy.timer = 0.f;
@@ -649,10 +618,7 @@ void step_enemy_ai(hierro::World& world) {
     position.x = game::clampf(position.x, -kArenaHalfX + 1.f, kArenaHalfX - 1.f);
     position.y = game::clampf(position.y, -kArenaHalfZ + 1.f, kArenaHalfZ - 1.f);
     commit();
-    update_enemy_light(world, entity, enemy);
-    if (enemy.kind == EnemyKind::Caster && enemy.state == EnemyState::Cast) {
-      draw_cast_ring(world, Position2D { position.x, position.y }, enemy);
-    }
+    update_enemy_visual(world, entity, enemy);
   }
   separate_enemies(world);
 }
@@ -1042,6 +1008,10 @@ void draw_and_age_effects(hierro::World& world) {
 
 std::string_view CombatPlugin::name() const {
   return "phantasmaria_combat";
+}
+
+std::vector<hierro::PluginId> CombatPlugin::requires_plugins() const {
+  return { hierro::plugin_id<ArenaPlugin>() };
 }
 
 hierro::Status CombatPlugin::build(hierro::App& app) {

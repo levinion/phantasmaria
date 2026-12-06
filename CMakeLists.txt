@@ -1,7 +1,7 @@
 # project
 cmake_minimum_required(VERSION 3.20)
 set(NAME "phantasmaria")
-set(VERSION 0.3.0)
+set(VERSION 0.4.0)
 project(${NAME} VERSION ${VERSION} LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -49,7 +49,7 @@ set(HIERRO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(HIERRO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(HIERRO_BUILD_DEBUG_UI ON CACHE BOOL "" FORCE)
 set(HIERRO_BUILD_AUDIO ON CACHE BOOL "" FORCE)
-set(HIERRO_BUILD_SCENE ON CACHE BOOL "" FORCE)
+set(HIERRO_BUILD_SCENE OFF CACHE BOOL "" FORCE)
 
 # Local toolchain hint: the LunarG SDK installed under the user's home may not
 # be on PATH. Explicitly locate slangc so the embedded-shader build is
@@ -75,13 +75,13 @@ else()
   CPMAddPackage("gh:levinion/hierro#main")
 endif()
 
-# The mana cloud uses a tiny custom additive Slang shader. The helper compiles
-# both descriptor-heap and bindless variants and embeds them into the
+# The iridescent tower backdrop is a tiny custom 2D material shader. The helper
+# compiles descriptor-heap and bindless variants and embeds them into the
 # executable, so no .spv files need to be copied next to the binary.
 include(${HIERRO_ROOT_DIR}/cmake/HierroSlang.cmake)
 hierro_compile_slang(
-  phantasmaria_mana_cloud
-  SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/phantasmaria/mana/mana_cloud.slang
+  phantasmaria_tower_bg
+  SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/phantasmaria/arena/tower_bg.slang
   ENTRIES vertMain fragMain
   TARGET ${NAME}
 )
@@ -90,16 +90,17 @@ hierro_finalize_embedded_shaders(${NAME})
 # direct source so the static registrar runs before the first pipeline.
 target_sources(${NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_embedded_shaders.cpp)
 
+# Deliberately no hierro::scene / hierro::app: this is a pure 2D game.
 target_link_libraries(${NAME} PRIVATE
-  hierro::app
-  hierro::scene
+  hierro::core
+  hierro::window
+  hierro
+  hierro::scene2d
   hierro::ui
   hierro::debug
   hierro::audio
 )
 
-# hierro::app already pulls scene/ui; keep the explicit module links requested
-# by the project while silencing the benign duplicate-archive warning on Apple.
 if(APPLE)
   target_link_options(${NAME} PRIVATE -Wl,-no_warn_duplicate_libraries)
 endif()

@@ -8,7 +8,7 @@
 #include <hierro/core/time.hpp>
 #include <hierro/core/world.hpp>
 #include <hierro/render/render_plugin.hpp>
-#include <hierro/scene/scene.hpp>
+#include <hierro/scene2d/components_2d.hpp>
 #include <hierro/ui/font.hpp>
 #include <hierro/ui/ui_builder.hpp>
 #include <hierro/ui/ui_components.hpp>
@@ -177,7 +177,7 @@ uint32_t mix_color(uint32_t a, uint32_t b, float t) {
 
 std::optional<glm::vec2> project_to_screen(
   hierro::World& world,
-  glm::vec3 point,
+  glm::vec2 point,
   float logical_width,
   float logical_height
 ) {
@@ -189,20 +189,22 @@ std::optional<glm::vec2> project_to_screen(
   if (!registry.valid(rig->camera)) {
     return std::nullopt;
   }
-  auto* camera = registry.try_get<hierro::Camera>(rig->camera);
-  auto* transform = registry.try_get<hierro::WorldTransform>(rig->camera);
-  if (!camera || !transform) {
+  auto* camera = registry.try_get<hierro::Camera2d>(rig->camera);
+  auto* render = world.try_resource<hierro::RenderDevice>();
+  if (!camera || !render) {
     return std::nullopt;
   }
-  const float aspect = logical_width / std::max(logical_height, 1.f);
-  const glm::mat4 view = glm::inverse(transform->matrix);
-  const glm::mat4 projection = camera->projection_matrix(aspect);
-  const glm::vec4 clip = projection * view * glm::vec4(point, 1.f);
+  auto extent = render->renderer->get_extent();
+  if (extent.width == 0 || extent.height == 0) {
+    extent = { 1600, 900 };
+  }
+  const glm::vec4 clip =
+    hierro::view_proj_2d(*camera, extent) * glm::vec4(point.x, point.y, 0.f, 1.f);
   if (clip.w <= 0.0001f) {
     return std::nullopt;
   }
-  const glm::vec3 ndc = glm::vec3(clip) / clip.w;
-  if (ndc.z < -0.15f || ndc.z > 1.15f) {
+  const glm::vec2 ndc { clip.x / clip.w, clip.y / clip.w };
+  if (ndc.x < -1.1f || ndc.x > 1.1f || ndc.y < -1.1f || ndc.y > 1.1f) {
     return std::nullopt;
   }
   return glm::vec2 {
@@ -211,14 +213,15 @@ std::optional<glm::vec2> project_to_screen(
   };
 }
 
+
 uint32_t tag_color(TagKind kind) {
   switch (kind) {
     case TagKind::Enemy:
-      return rgba(255, 112, 112, 255);
+      return rgba(255, 96, 150, 255);
     case TagKind::Plant:
-      return rgba(118, 255, 174, 255);
+      return rgba(92, 255, 188, 255);
     case TagKind::Pillar:
-      return rgba(126, 199, 255, 255);
+      return rgba(255, 212, 112, 255);
   }
   return 0xffffffffu;
 }
@@ -271,7 +274,7 @@ void draw_tag_labels(hierro::World& world) {
     const auto& position = registry.get<Position2D>(entity);
     const auto projected = project_to_screen(
       world,
-      { position.x, tag.height, position.y },
+      { position.x, position.y },
       logical_width,
       logical_height
     );
@@ -279,12 +282,12 @@ void draw_tag_labels(hierro::World& world) {
       continue;
     }
     const float x = projected->x;
-    const float y = projected->y;
+    const float y = projected->y - tag.height * 7.5f * scale;
     const float measured = font.measure_text(tag.text).x;
     const float label_width = std::max(30.f * scale, measured * scale * 0.92f + 16.f * scale);
     const float label_height = 21.f * scale;
     const float label_x = x - label_width * 0.5f;
-    const float label_y = y - label_height * 0.5f - 14.f * scale;
+    const float label_y = y - label_height * 0.5f - 12.f * scale;
     const bool highlighted = assignment && !assignment->buffer.empty()
       && tag.text.starts_with(assignment->buffer);
     const uint32_t color = tag_color(tag.kind);
@@ -401,6 +404,18 @@ void draw_hud(hierro::World& world) {
   const auto* assignment = world.try_resource<TagAssignment>();
   const auto* time = world.try_resource<hierro::Time>();
 
+  if (auto* flash = world.try_resource<ScreenFlash>(); flash && flash->life > 0.f) {
+    const float alpha = std::clamp(flash->life / std::max(flash->max_life, 0.001f), 0.f, 1.f);
+    builder.add_rect(
+      rect(ctx, 0.f, 0.f, logical_width, logical_height),
+      rgba(
+        static_cast<uint8_t>(std::clamp(flash->color.r, 0.f, 1.f) * 255.f),
+        static_cast<uint8_t>(std::clamp(flash->color.g, 0.f, 1.f) * 255.f),
+        static_cast<uint8_t>(std::clamp(flash->color.b, 0.f, 1.f) * 255.f),
+        static_cast<uint8_t>(std::clamp(flash->color.a * alpha, 0.f, 1.f) * 255.f)
+      )
+    );
+  }
   if (wave && wave->game_over) {
     builder.add_rect(rect(ctx, 0.f, 0.f, logical_width, logical_height), rgba(3, 5, 9, 142));
   }
@@ -408,8 +423,8 @@ void draw_hud(hierro::World& world) {
   // Top-left vitals card.
   const float vitals_width = 330.f * scale;
   const float vitals_height = 132.f * scale;
-  glass(ctx, margin, margin, vitals_width, vitals_height, 14.f, 0x0a111accu);
-  text(ctx, margin + 16.f * scale, margin + 10.f * scale, "PHANTASMARIA // WEAVE", 0x8fd7ffccu, 0.84f);
+  glass(ctx, margin, margin, vitals_width, vitals_height, 14.f, 0x140b25ddu);
+  text(ctx, margin + 16.f * scale, margin + 10.f * scale, "PHANTASMARIA // IRIDESCENCE", 0x8fd7ffccu, 0.84f);
   const float hp_fraction = player && player->max_health > 0.f ? player->health / player->max_health : 0.f;
   const float mana_fraction = mana ? std::clamp(mana->available / 200.f, 0.f, 1.f) : 0.f;
   const float corruption = player ? player->corruption : 0.f;
@@ -470,7 +485,7 @@ void draw_hud(hierro::World& world) {
     const float banner_height = wave->game_over ? 202.f * scale : 52.f * scale;
     const float banner_x = logical_width * 0.5f - banner_width * 0.5f;
     const float banner_y = margin + 4.f * scale;
-    glass(ctx, banner_x, banner_y, banner_width, banner_height, 13.f, 0x0b111bdd);
+    glass(ctx, banner_x, banner_y, banner_width, banner_height, 13.f, 0x130a24dd);
     if (wave->game_over) {
       text_centered(ctx, logical_width * 0.5f, banner_y + 28.f * scale, "YOU DIED", rgba(255, 96, 116, 255), 2.2f);
       text_centered(
@@ -758,23 +773,35 @@ void draw_hud(hierro::World& world) {
     0.68f
   );
 
-  // Top-right status glyphs.
-  const float status_x = logical_width - margin;
+  // Top-right status glyphs on a dark plaque so the backdrop cannot wash them out.
+  const float status_width = 246.f * scale;
+  const float status_x = logical_width - margin - status_width;
+  rounded(
+    ctx,
+    status_x - 10.f * scale,
+    margin - 4.f * scale,
+    status_width,
+    38.f * scale,
+    8.f * scale,
+    0x0c0616ccu,
+    0xffffff22u,
+    1.f
+  );
   text(
     ctx,
-    status_x - 130.f * scale,
-    margin + 4.f * scale,
-    "MOONLIT BASALT ARENA",
-    0x697f93ffu,
+    status_x,
+    margin + 2.f * scale,
+    "DEMON LORD'S TOWER // FLOOR XII",
+    0xd7b4ffu,
     0.58f
   );
   if (time) {
     text(
       ctx,
-      status_x - 130.f * scale,
+      status_x,
       margin + 17.f * scale,
-      game::format("T+%05.1fs", float(time->elapsed_seconds)),
-      0x4e6073ffu,
+      game::format("T+%05.1fs   //   IRIDESCENCE", float(time->elapsed_seconds)),
+      0x79b9c8ffu,
       0.55f
     );
   }

@@ -89,6 +89,16 @@ void add_line(
   float life
 );
 void add_shake(hierro::World& world, float amount);
+void spawn_effect_burst(
+  hierro::World& world,
+  glm::vec2 center,
+  glm::vec4 color,
+  int count,
+  float speed,
+  float size = 0.7f
+);
+void spawn_screen_flash(hierro::World& world, glm::vec4 color, float duration);
+glm::vec4 mana_color(float corruption);
 
 entt::entity spawn_enemy(
   hierro::World& world,
