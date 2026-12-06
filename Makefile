@@ -1,5 +1,5 @@
 BUILD_TYPE ?= Release
-PROJECT_NAME = $(shell cat build/CMakeCache.txt | grep CMAKE_PROJECT_NAME | cut -d '=' -f 2) 
+PROJECT_NAME = $(shell cat build/CMakeCache.txt 2>/dev/null | grep CMAKE_PROJECT_NAME | cut -d '=' -f 2)
 AUR_HELPER = paru
 
 run: build
