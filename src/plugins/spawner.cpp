@@ -23,7 +23,10 @@ namespace {
                              10 / component::Physics::pixel_per_meter
                            ) }
     );
-    registry.emplace<component::ManaWell>(entity);
+    registry.emplace<component::ManaWell>(
+      entity,
+      component::ManaWell { .intensity = 10.f }
+    );
     registry.emplace<component::Player>(entity);
   }
 

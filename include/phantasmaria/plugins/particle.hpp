@@ -7,6 +7,12 @@ namespace phantasmaria::plugin {
 
 struct Particle {
   void build(App& app);
+
+  inline static auto sigma = 500.f;
+  inline static auto G = 1e3f;
+  inline static auto epsilon = 1.f;
+  inline static auto radius = 3;
+  inline static auto max_v = 200.f;
 };
 
 namespace particle {

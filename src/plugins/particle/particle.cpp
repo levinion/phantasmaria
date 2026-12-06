@@ -1,4 +1,5 @@
 #include "phantasmaria/plugins/particle.hpp"
+#include "imgui.h"
 #include "phantasmaria/components/mana.hpp"
 #include "phantasmaria/components/particle.hpp"
 #include "phantasmaria/components/position.hpp"
@@ -27,21 +28,20 @@ namespace {
 
   void step(entt::registry& registry) {
     //TODO: G, m, f, sigma
-    constexpr auto G = 10.f;
-    constexpr auto m = 1.f;
-    constexpr auto sigma = 60.f;
-    constexpr auto f = 0.98f;
-    constexpr auto epsilon = 1.f;
+    auto& G = Particle::G;
+    auto m = 1.f;
+    auto& sigma = Particle::sigma;
+    auto& epsilon = Particle::epsilon;
+    auto& radius = Particle::radius;
+    auto& max_v = Particle::max_v;
     auto dt = GetFrameTime();
 
     auto& grids = registry.ctx().get<Grids>();
 
     for (auto [entity, current, current_pos] :
          registry.view<component::Particle, component::Position>().each()) {
-      current.v_x *= f;
-      current.v_y *= f;
       // loop grids
-      auto neighbors = grids.get_neighbor_grids(current_pos, 2);
+      auto neighbors = grids.get_neighbor_grids(current_pos, radius);
       std::for_each(neighbors.begin(), neighbors.end(), [&](auto neighbor) {
         // loop particles in grid
         for (auto other_entity : neighbor->particles) {
@@ -62,6 +62,10 @@ namespace {
           current.v_x += a_x * dt;
           current.v_y += a_y * dt;
         }
+
+        auto v = std::hypot(current.v_x, current.v_y);
+        current.v_x *= std::min(1.f, max_v / v);
+        current.v_y *= std::min(1.f, max_v / v);
       });
     }
   }
@@ -126,6 +130,18 @@ namespace {
     }
   }
 
+  void debug_const_variable(entt::registry& registry) {
+    if (ImGui::CollapsingHeader("particle")) {
+      ImGui::PushID("particle");
+      ImGui::SliderFloat("sigma", &Particle::sigma, 0.f, 1000.f);
+      ImGui::SliderFloat("G", &Particle::G, 0.f, 1e4f);
+      ImGui::SliderFloat("epsilon", &Particle::epsilon, 0.f, 10.f);
+      ImGui::SliderFloat("max_v", &Particle::max_v, 0.f, 1e4f);
+      ImGui::SliderInt("radius", &Particle::radius, 0, 20);
+      ImGui::PopID();
+    }
+  }
+
 } // namespace
 
 void Particle::build(App& app) {
@@ -135,6 +151,7 @@ void Particle::build(App& app) {
   app.add_systems(Stage::Update, move);
   // app.add_systems(Stage::Render, render_grids);
   app.add_systems(Stage::Render, render_particles);
+  app.add_systems(Stage::Overlay, debug_const_variable);
 }
 
 } // namespace phantasmaria::plugin

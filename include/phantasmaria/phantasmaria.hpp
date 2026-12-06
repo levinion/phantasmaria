@@ -15,6 +15,9 @@ enum class Stage : size_t {
   Render,
   PreRender,
   PostRender,
+  PreOverlay,
+  Overlay,
+  PostOverlay,
   End,
   __COUNT__
 };
@@ -43,6 +46,9 @@ public:
       pre_render(registry);
       render(registry);
       post_render(registry);
+      pre_overlay(registry);
+      overlay(registry);
+      post_overlay(registry);
     }
     end(registry);
   }
@@ -79,6 +85,13 @@ private:
     }
   }
 
+  void overlay(entt::registry& registry) {
+    for (auto& callback :
+         this->schedules[static_cast<size_t>(Stage::Overlay)]) {
+      callback(registry);
+    }
+  }
+
   void pre_render(entt::registry& registry) {
     for (auto& callback :
          this->schedules[static_cast<size_t>(Stage::PreRender)]) {
@@ -103,6 +116,20 @@ private:
   void post_update(entt::registry& registry) {
     for (auto& callback :
          this->schedules[static_cast<size_t>(Stage::PostUpdate)]) {
+      callback(registry);
+    }
+  }
+
+  void pre_overlay(entt::registry& registry) {
+    for (auto& callback :
+         this->schedules[static_cast<size_t>(Stage::PreOverlay)]) {
+      callback(registry);
+    }
+  }
+
+  void post_overlay(entt::registry& registry) {
+    for (auto& callback :
+         this->schedules[static_cast<size_t>(Stage::PostOverlay)]) {
       callback(registry);
     }
   }
