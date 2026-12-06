@@ -1,7 +1,7 @@
-#include "phantasmaria/chant_plugin.hpp"
+#include "phantasmaria/combat/chant_plugin.hpp"
 
-#include "phantasmaria/game_types.hpp"
-#include "phantasmaria/game_util.hpp"
+#include "phantasmaria/core/game_types.hpp"
+#include "phantasmaria/core/game_util.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/input.hpp>

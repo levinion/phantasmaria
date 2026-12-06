@@ -1,7 +1,7 @@
 #pragma once
 
-#include "phantasmaria/audio_synth.hpp"
-#include "phantasmaria/game_types.hpp"
+#include "phantasmaria/audio/audio_synth.hpp"
+#include "phantasmaria/core/game_types.hpp"
 
 #include <hierro/core/status.hpp>
 

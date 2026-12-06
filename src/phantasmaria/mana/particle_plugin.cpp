@@ -1,7 +1,8 @@
-#include "phantasmaria/particle_plugin.hpp"
+#include "phantasmaria/mana/particle_plugin.hpp"
 
-#include "phantasmaria/game_types.hpp"
-#include "phantasmaria/game_util.hpp"
+#include "phantasmaria/core/game_types.hpp"
+#include "phantasmaria/core/game_util.hpp"
+#include "phantasmaria/mana/mana_cloud.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/debug_panel.hpp>
@@ -137,8 +138,21 @@ void move_and_animate(hierro::World& world) {
     return;
   }
   const float dt = std::max(time->delta_seconds, 0.f);
-  const double elapsed = time->elapsed_seconds;
+  const float elapsed = float(time->elapsed_seconds);
   auto& registry = world.registry();
+  auto* session = world.try_resource<ChantSession>();
+  const auto player_entity = game::find_player(world);
+  glm::vec2 player_position { 0.f, 0.f };
+  bool has_player_position = false;
+  if (player_entity != entt::null) {
+    if (auto* position = registry.try_get<Position2D>(player_entity); position) {
+      player_position = { position->x, position->y };
+      has_player_position = true;
+    }
+  }
+  const bool chanting = session && session->active && has_player_position;
+  const float chant_tier = session ? float(std::max(session->tier, 1)) : 1.f;
+
   for (const auto entity : registry.view<ManaParticle, Position2D, Velocity2D, ManaPurity>()) {
     auto& particle = registry.get<ManaParticle>(entity);
     if (!particle.active) {
@@ -163,13 +177,27 @@ void move_and_animate(hierro::World& world) {
       position.y = kArenaHalfZ - 0.25f;
       velocity.vy = -std::abs(velocity.vy) * 0.55f;
     }
+    if (chanting) {
+      const float dx = position.x - player_position.x;
+      const float dy = position.y - player_position.y;
+      if (dx * dx + dy * dy < 7.5f * 7.5f) {
+        particle.lift = std::max(particle.lift, 0.1f + 0.16f * chant_tier);
+      }
+    }
+    particle.lift *= std::exp(-0.72f * dt);
+    const float phase = elapsed * 2.15f + particle.seed * game::kTau;
     if (auto* height = registry.try_get<VisualHeight>(entity); height) {
-      height->value = 0.25f
-        + std::sin(float(elapsed) * 2.1f + particle.seed * game::kTau) * 0.035f;
+      height->value = 0.18f + particle.seed * 0.72f + std::sin(phase) * 0.16f + particle.lift;
+    }
+    if (auto* offset = registry.try_get<RenderOffset2D>(entity); offset) {
+      const float orbit = particle.lift * 0.48f;
+      offset->x = std::cos(phase * 1.37f) * orbit;
+      offset->y = std::sin(phase * 1.37f) * orbit;
+      offset->height = 0.f;
     }
     if (auto* scale = registry.try_get<VisualScale>(entity); scale) {
-      const float pulse = 1.f + std::sin(float(elapsed) * 3.4f + particle.seed * game::kTau) * 0.12f;
-      scale->value = (0.105f + particle.energy * 0.026f) * pulse;
+      const float pulse = 1.f + std::sin(phase * 1.6f) * 0.12f;
+      scale->value = (0.55f + particle.energy * 0.18f) * pulse;
     }
     if (particle.age > 70.f) {
       // Very old free mana condenses back into the wellsprings over time.
@@ -179,10 +207,11 @@ void move_and_animate(hierro::World& world) {
         if (auto* pool = world.try_resource<ManaPool>(); pool && pool->active > 0) {
           --pool->active;
         }
-        if (auto* renderer = registry.try_get<hierro::MeshRenderer>(entity); renderer) {
+        if (auto* renderer =
+              registry.try_get<hierro::MaterialMesh<ManaCloudMaterial>>(entity);
+            renderer) {
           renderer->visible = false;
         }
-        world.mark_changed<hierro::MeshRenderer>(entity);
       }
     }
   }
@@ -194,6 +223,10 @@ std::string_view ParticlePlugin::name() const {
   return "phantasmaria_particles";
 }
 
+std::vector<hierro::PluginId> ParticlePlugin::requires_plugins() const {
+  return { hierro::plugin_id<ManaCloudPlugin>() };
+}
+
 hierro::Status ParticlePlugin::build(hierro::App& app) {
   app.world().ensure_resource<ParticleTuning>();
   app.world().ensure_resource<ManaGrid>();
@@ -202,9 +235,9 @@ hierro::Status ParticlePlugin::build(hierro::App& app) {
   app.add_system(
     hierro::Stage::Startup,
     [](hierro::World& world) -> hierro::Status {
-      auto* assets = world.try_resource<ArenaAssets>();
-      if (!assets || !assets->sphere.valid()) {
-        return hierro::FailedPrecondition("particle pool requires arena meshes");
+      auto* cloud = world.try_resource<ManaCloudAssets>();
+      if (!cloud || !cloud->quad.valid()) {
+        return hierro::FailedPrecondition("particle pool requires mana cloud assets");
       }
       auto& registry = world.registry();
       auto& pool = world.ensure_resource<ManaPool>();
@@ -213,10 +246,16 @@ hierro::Status ParticlePlugin::build(hierro::App& app) {
         const auto entity = world.spawn(
           Position2D {},
           Velocity2D {},
+          RenderOffset2D {},
           VisualHeight { 0.25f },
-          VisualScale { 0.15f },
+          VisualScale { 0.62f },
           hierro::Transform::from_xyz(0.f, 0.25f, 0.f),
-          hierro::MeshRenderer { assets->sphere, assets->mana[0], false },
+          hierro::MaterialMesh<ManaCloudMaterial> {
+            cloud->quad,
+            cloud->materials[0],
+            false,
+          },
+          hierro::Billboard { hierro::BillboardMode::Spherical },
           ManaParticle {},
           ManaPurity {}
         );

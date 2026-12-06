@@ -1,12 +1,14 @@
-#include "phantasmaria/arena_plugin.hpp"
-#include "phantasmaria/chant_plugin.hpp"
-#include "phantasmaria/combat_plugin.hpp"
-#include "phantasmaria/game_types.hpp"
-#include "phantasmaria/game_util.hpp"
-#include "phantasmaria/hud_plugin.hpp"
-#include "phantasmaria/mana_plugin.hpp"
-#include "phantasmaria/particle_plugin.hpp"
-#include "phantasmaria/tag_plugin.hpp"
+#include "phantasmaria/arena/arena_plugin.hpp"
+#include "phantasmaria/combat/chant_plugin.hpp"
+#include "phantasmaria/combat/combat_plugin.hpp"
+#include "phantasmaria/core/game_types.hpp"
+#include "phantasmaria/core/game_util.hpp"
+#include "phantasmaria/mana/mana_cloud.hpp"
+#include "phantasmaria/ui/hud_plugin.hpp"
+#include "phantasmaria/mana/mana_cloud.hpp"
+#include "phantasmaria/mana/mana_plugin.hpp"
+#include "phantasmaria/mana/particle_plugin.hpp"
+#include "phantasmaria/combat/tag_plugin.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/debug_panel.hpp>
@@ -319,6 +321,7 @@ int main(int argc, char** argv) {
     default_plugins.set<hierro::UiRenderPlugin>(ui);
   }
   app.add_plugins(std::move(default_plugins))
+    .add_plugin<phantasmaria::ManaCloudPlugin>()
     .add_plugin<phantasmaria::ManaPlugin>()
     .add_plugin<phantasmaria::ParticlePlugin>()
     .add_plugin<phantasmaria::TagPlugin>()

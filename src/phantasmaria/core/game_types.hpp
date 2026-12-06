@@ -54,6 +54,14 @@ struct Follow2D {
   entt::entity target = entt::null;
 };
 
+// Visual-only offset layered on top of the authoritative 2D position. Used by
+// mana clouds for the Y-rising spiral and foreground parallax props.
+struct RenderOffset2D {
+  float x = 0.f;
+  float y = 0.f; // logical Z offset
+  float height = 0.f;
+};
+
 // ---------------------------------------------------------------------------
 // Mana field
 // ---------------------------------------------------------------------------
@@ -62,6 +70,7 @@ struct ManaParticle {
   float energy = 1.5f;
   float age = 0.f;
   float seed = 0.f;
+  float lift = 0.f;
   bool active = false;
 };
 
@@ -327,10 +336,13 @@ struct ArenaAssets {
   hierro::MeshHandle caster {};
 
   hierro::MaterialHandle basalt {};
-  hierro::MaterialHandle ritual {};
-  hierro::MaterialHandle wall {};
   hierro::MaterialHandle pillar {};
-  hierro::MaterialHandle rune {};
+  hierro::MaterialHandle ruin {};
+  hierro::MaterialHandle base {};
+  hierro::MaterialHandle foreground {};
+  hierro::MaterialHandle abyss_stone {};
+  hierro::MaterialHandle abyss_glow_cool {};
+  hierro::MaterialHandle abyss_glow_violet {};
   hierro::MaterialHandle player_mat {};
   hierro::MaterialHandle striker_mat {};
   hierro::MaterialHandle caster_mat {};
@@ -339,10 +351,6 @@ struct ArenaAssets {
   hierro::MaterialHandle spell_volt {};
   hierro::MaterialHandle spell_verdant {};
   hierro::MaterialHandle spell_void {};
-  hierro::MaterialHandle ring_cyan {};
-  hierro::MaterialHandle ring_violet {};
-  hierro::MaterialHandle ring_gold {};
-  std::array<hierro::MaterialHandle, 4> mana {};
 };
 
 struct CameraRig {
@@ -403,6 +411,18 @@ struct SpawnedLight {
 
 struct Rng {
   uint32_t state = 0x2f6e2b1u;
+};
+
+// Decorative abyss layer only. It has no Position2D/Velocity2D and never
+// participates in the 2D logic plane.
+struct AbyssDecoration {
+  glm::vec3 origin { 0.f };
+  float bob_amplitude = 0.5f;
+  float bob_speed = 0.25f;
+  float phase = 0.f;
+  float spin_speed = 0.04f;
+  float tilt_x = 0.f;
+  float tilt_z = 0.f;
 };
 
 struct UnitMeshTag {};

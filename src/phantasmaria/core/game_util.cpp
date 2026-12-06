@@ -1,4 +1,6 @@
-#include "phantasmaria/game_util.hpp"
+#include "phantasmaria/core/game_util.hpp"
+
+#include "phantasmaria/mana/mana_cloud.hpp"
 
 #include <hierro/core/world.hpp>
 #include <hierro/scene/gizmos_3d_plugin.hpp>
@@ -191,10 +193,14 @@ void deactivate_particle(hierro::World& world, entt::entity entity) {
     return;
   }
   particle->active = false;
-  if (auto* renderer = registry.try_get<hierro::MeshRenderer>(entity); renderer) {
+  if (auto* renderer = registry.try_get<hierro::MaterialMesh<ManaCloudMaterial>>(entity); renderer) {
     renderer->visible = false;
   }
-  world.mark_changed<hierro::MeshRenderer>(entity);
+  if (auto* offset = registry.try_get<RenderOffset2D>(entity); offset) {
+    offset->x = 0.f;
+    offset->y = 0.f;
+    offset->height = 0.f;
+  }
   if (auto* pool = world.try_resource<ManaPool>(); pool && pool->active > 0) {
     --pool->active;
   }
@@ -212,8 +218,8 @@ ManaParticle* spawn_mana(
   float vy
 ) {
   auto* pool = world.try_resource<ManaPool>();
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!pool || !assets || pool->entities.empty()) {
+  auto* cloud = world.try_resource<ManaCloudAssets>();
+  if (!pool || !cloud || pool->entities.empty()) {
     return nullptr;
   }
   auto& registry = world.registry();
@@ -252,11 +258,15 @@ ManaParticle* spawn_mana(
   auto* position = registry.try_get<Position2D>(entity);
   auto* velocity = registry.try_get<Velocity2D>(entity);
   auto* purity = registry.try_get<ManaPurity>(entity);
-  auto* renderer = registry.try_get<hierro::MeshRenderer>(entity);
+  auto* renderer = registry.try_get<hierro::MaterialMesh<ManaCloudMaterial>>(entity);
   auto* transform = registry.try_get<hierro::Transform>(entity);
   auto* height = registry.try_get<VisualHeight>(entity);
   auto* scale = registry.try_get<VisualScale>(entity);
-  if (!particle || !position || !velocity || !purity || !renderer || !transform || !height || !scale) {
+  auto* offset = registry.try_get<RenderOffset2D>(entity);
+  if (
+    !particle || !position || !velocity || !purity || !renderer || !transform || !height
+    || !scale || !offset
+  ) {
     return nullptr;
   }
 
@@ -271,11 +281,15 @@ ManaParticle* spawn_mana(
   position->y = y;
   velocity->vx = vx;
   velocity->vy = vy;
-  height->value = 0.25f + particle->seed * 0.06f;
-  scale->value = 0.105f + safe_energy * 0.026f;
-  renderer->material = assets->mana[static_cast<std::size_t>(mana_material_bucket(safe_corruption))];
+  particle->lift = 0.f;
+  height->value = 0.18f + particle->seed * 0.72f;
+  scale->value = 0.55f + safe_energy * 0.18f;
+  offset->x = 0.f;
+  offset->y = 0.f;
+  offset->height = 0.f;
+  renderer->material =
+    cloud->materials[static_cast<std::size_t>(mana_material_bucket(safe_corruption))];
   renderer->visible = true;
-  world.mark_changed<hierro::MeshRenderer>(entity);
   ++pool->active;
   return particle;
 }
@@ -317,10 +331,12 @@ void reset_mana_field(hierro::World& world) {
       continue;
     }
     particle->active = false;
-    if (auto* renderer = registry.try_get<hierro::MeshRenderer>(entity); renderer) {
+    if (auto* renderer = registry.try_get<hierro::MaterialMesh<ManaCloudMaterial>>(entity); renderer) {
       renderer->visible = false;
     }
-    world.mark_changed<hierro::MeshRenderer>(entity);
+    if (auto* renderer = registry.try_get<ManaParticle>(entity); renderer) {
+      renderer->lift = 0.f;
+    }
   }
   pool->active = 0;
   if (auto* grid = world.try_resource<ManaGrid>(); grid) {
@@ -513,6 +529,7 @@ void compress_mana(hierro::World& world, glm::vec2 center, float radius, int tie
     velocity->vx += dx / distance * strength * (0.35f + falloff);
     velocity->vy += dy / distance * strength * (0.35f + falloff);
     particle->energy = std::min(3.5f, particle->energy + 0.02f * float(tier));
+    particle->lift = std::min(2.6f, particle->lift + 0.5f + 0.16f * float(tier));
   });
   add_ring(
     world,

@@ -1,7 +1,7 @@
 # project
 cmake_minimum_required(VERSION 3.20)
 set(NAME "phantasmaria")
-set(VERSION 0.2.0)
+set(VERSION 0.3.0)
 project(${NAME} VERSION ${VERSION} LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -20,15 +20,18 @@ endif()
 add_compile_options(-fno-exceptions)
 
 # src
-file(GLOB_RECURSE SRC CONFIGURE_DEPENDS src/*.c src/*.cpp)
+file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
+  src/phantasmaria/*.c
+  src/phantasmaria/*.cpp
+)
 add_executable(${NAME} ${SRC})
 
 if(CMAKE_BUILD_TYPE MATCHES 'Release')
   set_property(TARGET ${NAME} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
-# include header
-target_include_directories(${NAME} PRIVATE include/)
+# Every module header sits next to its implementation under src/.
+target_include_directories(${NAME} PRIVATE src)
 
 # define version
 string(TOUPPER "${NAME}" UPPER_NAME)
@@ -71,6 +74,21 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../hierro/CMakeLists.txt")
 else()
   CPMAddPackage("gh:levinion/hierro#main")
 endif()
+
+# The mana cloud uses a tiny custom additive Slang shader. The helper compiles
+# both descriptor-heap and bindless variants and embeds them into the
+# executable, so no .spv files need to be copied next to the binary.
+include(${HIERRO_ROOT_DIR}/cmake/HierroSlang.cmake)
+hierro_compile_slang(
+  phantasmaria_mana_cloud
+  SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/phantasmaria/mana/mana_cloud.slang
+  ENTRIES vertMain fragMain
+  TARGET ${NAME}
+)
+hierro_finalize_embedded_shaders(${NAME})
+# The anchor is INTERFACE-only on library targets; executables need it as a
+# direct source so the static registrar runs before the first pipeline.
+target_sources(${NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_embedded_shaders.cpp)
 
 target_link_libraries(${NAME} PRIVATE
   hierro::app

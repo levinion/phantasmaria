@@ -1,4 +1,4 @@
-#include "phantasmaria/game_util.hpp"
+#include "phantasmaria/core/game_util.hpp"
 
 #include <hierro/core/world.hpp>
 

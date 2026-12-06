@@ -1,4 +1,4 @@
-#include "phantasmaria/audio_synth.hpp"
+#include "phantasmaria/audio/audio_synth.hpp"
 
 #include <hierro/audio/audio_plugin.hpp>
 #include <hierro/core/world.hpp>

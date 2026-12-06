@@ -1,7 +1,7 @@
-#include "phantasmaria/combat_plugin.hpp"
+#include "phantasmaria/combat/combat_plugin.hpp"
 
-#include "phantasmaria/game_types.hpp"
-#include "phantasmaria/game_util.hpp"
+#include "phantasmaria/core/game_types.hpp"
+#include "phantasmaria/core/game_util.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/input.hpp>
@@ -49,16 +49,6 @@ void spawn_player(hierro::World& world) {
     PlayerMana {},
     ManaWell { .intensity = 6.8f, .capture_radius = 5.2f },
     game::make_inventory()
-  );
-  world.spawn(
-    Position2D { 0.f, 0.f },
-    Velocity2D {},
-    VisualHeight { 0.055f },
-    VisualScale { 0.78f },
-    Facing2D { 0.f, true, 0.45f },
-    hierro::Transform::from_xyz(0.f, 0.055f, 0.f),
-    hierro::MeshRenderer { assets->torus, assets->ring_cyan, true },
-    Follow2D { entity }
   );
   (void)entity;
 }

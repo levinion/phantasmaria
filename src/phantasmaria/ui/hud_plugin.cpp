@@ -1,7 +1,7 @@
-#include "phantasmaria/hud_plugin.hpp"
+#include "phantasmaria/ui/hud_plugin.hpp"
 
-#include "phantasmaria/game_types.hpp"
-#include "phantasmaria/game_util.hpp"
+#include "phantasmaria/core/game_types.hpp"
+#include "phantasmaria/core/game_util.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/surface_provider.hpp>
@@ -281,10 +281,10 @@ void draw_tag_labels(hierro::World& world) {
     const float x = projected->x;
     const float y = projected->y;
     const float measured = font.measure_text(tag.text).x;
-    const float label_width = std::max(34.f * scale, measured * scale + 20.f * scale);
-    const float label_height = 24.f * scale;
+    const float label_width = std::max(30.f * scale, measured * scale * 0.92f + 16.f * scale);
+    const float label_height = 21.f * scale;
     const float label_x = x - label_width * 0.5f;
-    const float label_y = y - label_height * 0.5f;
+    const float label_y = y - label_height * 0.5f - 14.f * scale;
     const bool highlighted = assignment && !assignment->buffer.empty()
       && tag.text.starts_with(assignment->buffer);
     const uint32_t color = tag_color(tag.kind);
@@ -292,10 +292,10 @@ void draw_tag_labels(hierro::World& world) {
 
     builder.add_shadow(
       rect(ctx, label_x, label_y, label_width, label_height),
-      glm::vec4(8.f * content_scale),
+      glm::vec4(7.f * content_scale),
       { 0.f, 0.f },
-      highlighted ? 11.f * content_scale : 6.f * content_scale,
-      highlighted ? rgba(255, 210, 100, 130) : rgba(0, 0, 0, 110)
+      highlighted ? 9.f * content_scale : 5.f * content_scale,
+      highlighted ? rgba(255, 210, 100, 115) : rgba(0, 0, 0, 90)
     );
     builder.add_rounded_rect(
       rect(ctx, label_x, label_y, label_width, label_height),
@@ -306,17 +306,18 @@ void draw_tag_labels(hierro::World& world) {
     );
     text(
       ctx,
-      label_x + 10.f * scale,
+      label_x + 8.f * scale,
       label_y + 3.f * scale,
       tag.text,
-      highlighted ? rgba(255, 232, 160, 255) : color
+      highlighted ? rgba(255, 232, 160, 255) : color,
+      0.9f
     );
 
     if (auto* enemy = registry.try_get<Enemy>(entity); enemy) {
-      const float bar_width = 62.f * scale;
-      const float bar_height = 4.f * scale;
+      const float bar_width = 55.f * scale;
+      const float bar_height = 3.5f * scale;
       const float bar_x = x - bar_width * 0.5f;
-      const float bar_y = label_y + label_height + 4.f * scale;
+      const float bar_y = label_y + label_height + 3.f * scale;
       builder.add_rounded_rect(
         rect(ctx, bar_x, bar_y, bar_width, bar_height),
         glm::vec4(2.f * content_scale),
@@ -729,21 +730,32 @@ void draw_hud(hierro::World& world) {
   // Compact control legend.
   const float legend_x = margin;
   const float legend_y = logical_height - margin - 58.f * scale;
+  rounded(
+    ctx,
+    legend_x - 8.f * scale,
+    legend_y - 6.f * scale,
+    400.f * scale,
+    38.f * scale,
+    8.f * scale,
+    0x070b12b8u,
+    0xffffff16u,
+    1.f
+  );
   text(
     ctx,
     legend_x,
     legend_y,
     "WASD  FLASH   |   SPACE  BLADE   |   SHIFT  PARRY",
-    0x7c92a8ffu,
-    0.62f
+    0xa9bed0ffu,
+    0.68f
   );
   text(
     ctx,
     legend_x,
-    legend_y + 16.f * scale,
+    legend_y + 17.f * scale,
     "FGHJKL  WARP   |   TAB  CHANT   |   1-3  ARMS   |   F1  DEBUG",
-    0x7c92a8ffu,
-    0.62f
+    0xa9bed0ffu,
+    0.68f
   );
 
   // Top-right status glyphs.
