@@ -193,6 +193,12 @@ void update_player_mana(hierro::World& world) {
   if (!player || !mana || !position || !well) {
     return;
   }
+  // Holding Space (Arcane Sight / Chant) actively expands and supercharges the
+  // player's ManaWell, visually inhaling nearby mana clouds to fuel spells!
+  const float sight = std::clamp(player->mana_sight, 0.f, 1.f);
+  well->intensity = 6.8f + sight * 10.5f;
+  well->capture_radius = 5.4f + sight * 3.8f;
+
   *mana = game::sample_player_mana(world, { position->x, position->y }, well->capture_radius);
   player->corruption = mana->corruption;
 

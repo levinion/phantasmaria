@@ -4,6 +4,7 @@
 #include <hierro/core/status.hpp>
 
 #include <string_view>
+#include <vector>
 
 namespace phantasmaria {
 

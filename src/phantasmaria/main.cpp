@@ -5,6 +5,7 @@
 #include "phantasmaria/combat/tag_plugin.hpp"
 #include "phantasmaria/core/game_types.hpp"
 #include "phantasmaria/core/game_util.hpp"
+#include "phantasmaria/mana/mana_field.hpp"
 #include "phantasmaria/mana/mana_plugin.hpp"
 #include "phantasmaria/mana/particle_plugin.hpp"
 #include "phantasmaria/ui/hud_plugin.hpp"
@@ -16,12 +17,15 @@
 #include <hierro/core/plugin_group.hpp>
 #include <hierro/core/status.hpp>
 #include <hierro/core/time.hpp>
-#include <hierro/debug/debug_overlay_plugin.hpp>
 #include <hierro/hierro.hpp>
 #include <hierro/render/render_plugin.hpp>
 #include <hierro/render/shader_hot_reload_plugin.hpp>
+#include <hierro/physics2d.hpp>
 #include <hierro/scene2d.hpp>
 #include <hierro/ui/ui_render_plugin.hpp>
+#if PHANTASMARIA_HAS_DEBUG_UI
+  #include <hierro/debug/debug_overlay_plugin.hpp>
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -321,15 +325,40 @@ int main(int argc, char** argv) {
       .hdr_target = true,
     }
   );
-  app.add_plugin<hierro::Gizmos2dPlugin>();
-  app.add_plugin<hierro::Particle2dPlugin>();
+  app.add_plugin<hierro::Material2dPlugin<phantasmaria::TowerBgMaterial>>(
+    output_target,
+    glm::vec4 { 0.008f, 0.012f, 0.028f, 1.f },
+    hierro::Material2dLayer::Background
+  );
+  app.add_plugin<hierro::Material2dPlugin<phantasmaria::AtmosphereFgMaterial>>(
+    output_target,
+    glm::vec4 { 0.f, 0.f, 0.f, 0.f },
+    hierro::Material2dLayer::Foreground
+  );
+  app.add_plugin<phantasmaria::ManaFieldPlugin>();
+  app.add_plugin<hierro::Physics2dPlugin>(
+    hierro::Physics2dConfig {
+      .gravity = { 0.f, 1500.f },
+      .pixels_per_meter = 32.f,
+      .substep_count = 4,
+    }
+  );
   app.add_plugin<hierro::PostProcess2dPlugin>(
-    hierro::PostProcess2dConfig { .target = output_target }
+    hierro::PostProcess2dConfig {
+      .target = output_target,
+      .shader_path = "shaders/phantasmaria_post_2d.spv",
+    }
   );
   app.add_plugin<hierro::UiRenderPlugin>(
-    hierro::UiRenderConfig { .target = output_target }
+    hierro::UiRenderConfig {
+      .target = output_target,
+      .blur_input_name = "scene2d.hdr",
+      .blur_fallback_input_name = "scene2d.hdr",
+    }
   );
+#if PHANTASMARIA_HAS_DEBUG_UI
   app.add_plugin<hierro::DebugOverlayPlugin>();
+#endif
   app.add_plugin<hierro::AudioPlugin>();
 
   app.add_plugin<phantasmaria::ArenaPlugin>();

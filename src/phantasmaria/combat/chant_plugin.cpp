@@ -74,7 +74,7 @@ void choose_branches(hierro::World& world, ChantSession& session) {
   session.branch_active = 0;
 }
 
-void enter_chant(hierro::World& world) {
+void enter_chant(hierro::World& world, bool held_by_space) {
   auto* session = world.try_resource<ChantSession>();
   auto& registry = world.registry();
   const auto player_entity = game::find_player(world);
@@ -94,8 +94,12 @@ void enter_chant(hierro::World& world) {
   }
   *session = ChantSession {};
   session->active = true;
+  session->held_by_space = held_by_space;
   choose_words(world, *session, weapon.element);
-  play_sfx(world, chant_tone(0), 0.6f);
+  if (held_by_space) {
+    session->status = "HOLD SPACE: TYPE WORDS, RELEASE TO CAST";
+  }
+  play_sfx(world, chant_tone(0), 0.55f);
   game::add_ring(
     world,
     { position->x, position->y },
@@ -142,7 +146,9 @@ void complete_segment(hierro::World& world, ChantSession& session) {
   } else if (session.segment_index == 2) {
     session.status = "TIER II - TYRANT PRECISION";
   } else {
-    session.status = "TIER III - PRESS SPACE TO UNMAKE";
+    session.status = session.held_by_space
+      ? "TIER III - RELEASE SPACE TO UNMAKE"
+      : "TIER III - PRESS SPACE TO UNMAKE";
   }
 }
 
@@ -183,6 +189,9 @@ void process_chant(hierro::World& world) {
   session->error_flash = std::max(0.f, session->error_flash - dt * 3.2f);
   session->action_lock = std::max(0.f, session->action_lock - dt);
 
+  const auto player_entity = game::find_player(world);
+  auto* player = player_entity != entt::null ? world.registry().try_get<Player>(player_entity) : nullptr;
+
   if (!session->active) {
     bool slash = false;
     for (const uint32_t codepoint : input->text_inputs()) {
@@ -191,9 +200,16 @@ void process_chant(hierro::World& world) {
         break;
       }
     }
-    if (input->just_pressed(hierro::Key::Tab) || slash) {
+    const bool space_held_enter = player && !player->dead && input->pressed(hierro::Key::Space)
+      && player->space_hold_time >= 0.16f && !player->space_chant_triggered;
+    if (space_held_enter) {
       if (!wave || !wave->game_over) {
-        enter_chant(world);
+        player->space_chant_triggered = true;
+        enter_chant(world, true);
+      }
+    } else if (input->just_pressed(hierro::Key::Tab) || slash) {
+      if (!wave || !wave->game_over) {
+        enter_chant(world, false);
       }
     }
     return;
@@ -204,12 +220,37 @@ void process_chant(hierro::World& world) {
     return;
   }
 
+  // Primary hold-Space flow: releasing Space casts if tier >= 1, or cleanly exits
+  // Arcane Sight without blowback if tier == 0 (pure Mana scouting / gathering!).
+  if (session->held_by_space && !input->pressed(hierro::Key::Space)) {
+    if (player) {
+      player->space_hold_time = 0.f;
+      player->space_was_down = false;
+      player->space_chant_triggered = false;
+    }
+    if (session->tier >= 1) {
+      game::cast_chant_spell(world);
+    } else {
+      session->active = false;
+      session->held_by_space = false;
+      session->status.clear();
+    }
+    return;
+  }
+
   if (
     input->just_pressed(hierro::Key::Escape) || input->just_pressed(hierro::Key::Up)
     || input->just_pressed(hierro::Key::Down) || input->just_pressed(hierro::Key::Left)
     || input->just_pressed(hierro::Key::Right)
   ) {
-    game::abort_chant(world, true);
+    if (session->tier == 0) {
+      session->active = false;
+      session->held_by_space = false;
+      session->action_lock = 0.14f;
+      session->status.clear();
+    } else {
+      game::abort_chant(world, true);
+    }
     return;
   }
 
@@ -223,13 +264,21 @@ void process_chant(hierro::World& world) {
     }
   }
 
-  if (input->just_pressed(hierro::Key::Space)) {
+  // Toggle-mode (Tab / `/`) release via Space or Enter.
+  if (
+    !session->held_by_space
+    && (input->just_pressed(hierro::Key::Space) || input->just_pressed(hierro::Key::Enter))
+  ) {
+    if (player && input->just_pressed(hierro::Key::Space)) {
+      player->space_chant_triggered = true;
+    }
     if (session->tier >= 1) {
       game::cast_chant_spell(world);
     } else {
-      session->error_flash = 0.4f;
-      session->status = "NEED AT LEAST ONE COMPLETED TRUE-WORD";
-      play_sfx(world, Sfx::Error, 0.6f);
+      session->active = false;
+      session->held_by_space = false;
+      session->action_lock = 0.14f;
+      session->status.clear();
     }
     return;
   }

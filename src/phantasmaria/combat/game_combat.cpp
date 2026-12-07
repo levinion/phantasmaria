@@ -1,5 +1,5 @@
 #include "phantasmaria/core/game_util.hpp"
-#include "phantasmaria/arena/pixel_canvas.hpp"
+#include "phantasmaria/core/physics_util.hpp"
 
 #include <hierro/core/world.hpp>
 
@@ -51,6 +51,7 @@ void damage_enemy(hierro::World& world, entt::entity entity, float damage, bool 
     return;
   }
   enemy->health -= damage;
+  enemy->hit_flash = 0.14f;
   if (interrupt) {
     if (enemy->state == EnemyState::Cast || enemy->state == EnemyState::Windup) {
       enemy->state = EnemyState::Stunned;
@@ -125,6 +126,7 @@ void damage_player(
     // Perfect physical parry: stun the attacker and shake loose its mana.
     player->parry_timer = 0.f;
     player->invulnerability = 0.6f;
+    player->mana_flash = std::max(player->mana_flash, 0.65f);
     add_shake(world, 0.55f);
     add_ring(
       world,
@@ -271,13 +273,46 @@ void warp_to_tag(hierro::World& world, entt::entity target) {
   auto* player = registry.try_get<Player>(player_entity);
   auto* player_position = registry.try_get<Position2D>(player_entity);
   auto* inventory = registry.try_get<Inventory>(player_entity);
+  auto* mana = registry.try_get<PlayerMana>(player_entity);
+  auto* well = registry.try_get<ManaWell>(player_entity);
   auto* tag = registry.try_get<TagEntity>(target);
   auto* target_position = registry.try_get<Position2D>(target);
   if (!player || !player_position || !inventory || !tag || !target_position) {
     return;
   }
+
+  // Rebalanced Warp-Strike: costs Mana & has a short cooldown so spamming `ff`
+  // cannot stunlock the room for free. Rewards timing interrupts on Windup/Cast.
+  if (player->warp_cooldown > 0.f) {
+    play_sfx(world, Sfx::Error, 0.45f);
+    if (auto* assignment = world.try_resource<TagAssignment>(); assignment) {
+      assignment->buffer.clear();
+    }
+    return;
+  }
+  const float mana_cost = tag->kind == TagKind::Enemy ? 6.f : 3.f;
+  const float available_mana = mana ? mana->available : 0.f;
+  if (available_mana + 1e-3f < mana_cost) {
+    player->low_mana_flash = 0.75f;
+    player->mana_flash = std::max(player->mana_flash, 0.55f);
+    play_sfx(world, Sfx::Error, 0.65f);
+    if (auto* wave = world.try_resource<WaveState>(); wave) {
+      wave->sub_banner = format("NEED %.0f MANA TO WARP - HOLD SPACE TO GATHER", mana_cost);
+      wave->banner_timer = std::max(wave->banner_timer, 1.4f);
+    }
+    if (auto* assignment = world.try_resource<TagAssignment>(); assignment) {
+      assignment->buffer.clear();
+    }
+    return;
+  }
+
   const glm::vec2 old_position { player_position->x, player_position->y };
   const glm::vec2 target_point { target_position->x, target_position->y };
+  const float consume_radius = well ? well->capture_radius : 5.5f;
+  (void)consume_mana(world, old_position, consume_radius, mana_cost);
+  player->warp_cooldown = tag->kind == TagKind::Enemy ? 0.65f : 0.35f;
+  player->mana_flash = std::max(player->mana_flash, 0.25f);
+
   const glm::vec2 direction = safe_normalize(target_point - old_position);
   glm::vec2 landing = target_point;
   if (tag->kind == TagKind::Enemy) {
@@ -288,39 +323,78 @@ void warp_to_tag(hierro::World& world, entt::entity target) {
   player_position->x = landing.x;
   player_position->y = landing.y;
   clamp_to_arena(*player_position);
+  physics::move_to_logic(world, player_entity, { player_position->x, player_position->y });
   player->facing = std::atan2(direction.y, direction.x);
-  player->invulnerability = std::max(player->invulnerability, 0.3f);
+  player->invulnerability = std::max(player->invulnerability, 0.11f);
 
-  // Afterimage / warp thread.
-  for (int i = 0; i < 7; ++i) {
-    const float t = float(i) / 6.f;
-    const glm::vec2 point = old_position + (landing - old_position) * t;
-    add_line(
-      world,
-      { point.x, 0.8f + 0.2f * std::sin(t * 3.f), point.y },
-      { point.x, 0.15f, point.y },
-      { 0.4f, 0.95f, 1.f, 0.75f },
-      0.4f + 0.12f * t
-    );
+  // Afterimage silhouettes + piercing luminous warp thread in 2D side-view.
+  const glm::vec2 old_render = render_from_logic(old_position);
+  const glm::vec2 landing_render = render_from_logic(landing);
+  const float warp_facing = direction.x >= 0.f ? 1.f : -1.f;
+  if (auto* visual = world.try_resource<PlayerVisualState>(); visual) {
+    for (int i = 0; i < 5; ++i) {
+      const float t = float(i) / 4.f;
+      visual->afterimages.push_back(
+        Afterimage {
+          .position = glm::mix(old_render, landing_render, t),
+          .facing = warp_facing,
+          .color = tag->kind == TagKind::Enemy
+            ? glm::vec4(1.4f, 0.42f, 0.92f, 0.58f * (0.4f + 0.6f * t))
+            : glm::vec4(0.35f, 1.35f, 1.65f, 0.55f * (0.4f + 0.6f * t)),
+          .life = 0.22f + 0.08f * t,
+          .max_life = 0.22f + 0.08f * t,
+        }
+      );
+    }
+    visual->scarf_ready = false;
   }
-  add_ring(world, old_position, 0.2f, 0.3f, 1.4f, { 0.5f, 1.f, 1.f, 0.8f }, 0.3f);
-  add_ring(world, landing, 0.2f, 0.2f, 2.2f, { 0.7f, 1.f, 1.f, 0.9f }, 0.35f);
-  spawn_effect_burst(world, old_position, { 0.35f, 1.4f, 1.7f, 0.8f }, 24, 4.8f, 0.6f);
-  spawn_effect_burst(world, landing, { 1.4f, 0.35f, 1.5f, 0.8f }, 36, 6.2f, 0.7f);
+  add_line(
+    world,
+    { old_position.x, 0.f, old_position.y },
+    { landing.x, 0.f, landing.y },
+    tag->kind == TagKind::Enemy ? glm::vec4(1.5f, 0.55f, 1.25f, 0.92f)
+                                : glm::vec4(0.45f, 1.45f, 1.75f, 0.92f),
+    0.26f
+  );
+  add_ring(world, old_position, 0.2f, 0.25f, 1.5f, { 0.45f, 1.25f, 1.55f, 0.85f }, 0.28f);
+  add_ring(world, landing, 0.2f, 0.2f, 2.3f, { 0.75f, 1.35f, 1.65f, 0.95f }, 0.34f);
+  spawn_effect_burst(world, old_position, { 0.35f, 1.4f, 1.7f, 0.85f }, 22, 5.2f, 0.6f);
+  spawn_effect_burst(world, landing, { 1.4f, 0.42f, 1.5f, 0.88f }, 32, 6.4f, 0.7f);
   play_sfx(world, Sfx::Flash, 0.65f);
-  (void)inventory;
 
   if (tag->kind == TagKind::Enemy) {
     auto* enemy = registry.try_get<Enemy>(target);
     if (enemy && !enemy->dead) {
-      const float damage = 44.f + inventory->slots[static_cast<std::size_t>(inventory->active)]
-                                    .power * 5.f;
-      damage_enemy(world, target, damage, true);
-      if (auto* stunned = registry.try_get<Enemy>(target); stunned) {
-        stunned->state = EnemyState::Stunned;
-        stunned->stun = std::max(stunned->stun, 1.45f);
+      const bool interrupting =
+        enemy->state == EnemyState::Windup || enemy->state == EnemyState::Cast;
+      const auto& weapon = inventory->slots[static_cast<std::size_t>(inventory->active)];
+      (void)damage_weapon(world, *inventory, inventory->active, 3.2f);
+      if (interrupting) {
+        // Skillful Counter-Break: heavy punish + long stun + pure Mana surge!
+        const float damage = 32.f + weapon.power * 6.f;
+        damage_enemy(world, target, damage, true);
+        if (auto* stunned = registry.try_get<Enemy>(target); stunned) {
+          stunned->state = EnemyState::Stunned;
+          stunned->stun = std::max(stunned->stun, 2.0f);
+        }
+        burst_mana(world, target_point.x, target_point.y, 18, 0.08f, 5.6f, 1.7f);
+        player->mana_flash = std::max(player->mana_flash, 0.65f);
+        spawn_screen_flash(world, { 0.82f, 0.98f, 1.f, 0.22f }, 0.1f);
+        if (auto* wave = world.try_resource<WaveState>(); wave) {
+          wave->sub_banner = "COUNTER BREAK! +MANA SURGE";
+          wave->banner_timer = std::max(wave->banner_timer, 1.35f);
+        }
+        add_shake(world, 0.55f);
+        play_sfx(world, Sfx::Sword, 0.72f);
+        play_sfx(world, Sfx::Parry, 0.75f);
+      } else {
+        // Raw gap-closer strike: moderate damage, no free stunlock.
+        const float damage = 18.f + weapon.power * 4.f;
+        damage_enemy(world, target, damage, false);
+        burst_mana(world, target_point.x, target_point.y, 5, 0.25f, 4.2f, 1.3f);
+        add_shake(world, 0.3f);
+        play_sfx(world, Sfx::Sword, 0.65f);
       }
-      burst_mana(world, target_point.x, target_point.y, 14, 0.25f, 5.5f, 1.7f);
       add_arc(
         world,
         target_point,
@@ -328,15 +402,13 @@ void warp_to_tag(hierro::World& world, entt::entity target) {
         player->facing,
         2.2f,
         1.25f,
-        { 1.f, 0.75f, 0.35f, 0.9f },
+        interrupting ? glm::vec4(0.65f, 0.98f, 1.f, 0.95f) : glm::vec4(1.f, 0.75f, 0.35f, 0.9f),
         0.22f
       );
-      add_shake(world, 0.5f);
-      play_sfx(world, Sfx::Sword, 0.7f);
-      play_sfx(world, Sfx::Parry, 0.4f);
     }
   } else if (tag->kind == TagKind::Plant) {
-    burst_mana(world, landing.x, landing.y, 8, 0.f, 2.1f, 1.25f);
+    burst_mana(world, landing.x, landing.y, 10, 0.f, 2.2f, 1.35f);
+    player->mana_flash = std::max(player->mana_flash, 0.45f);
     add_ring(world, landing, 0.1f, 0.2f, 2.6f, { 0.25f, 1.f, 0.55f, 0.65f }, 0.5f);
   } else {
     add_ring(world, landing, 0.15f, 0.3f, 3.f, { 0.45f, 0.8f, 1.f, 0.7f }, 0.5f);
@@ -359,6 +431,7 @@ void abort_chant(hierro::World& world, bool forced) {
   auto* position = player_entity != entt::null ? registry.try_get<Position2D>(player_entity) : nullptr;
   auto* inventory = player_entity != entt::null ? registry.try_get<Inventory>(player_entity) : nullptr;
   session->active = false;
+  session->held_by_space = false;
   session->tier = 0;
   session->segment_index = 0;
   session->char_index = 0;
@@ -389,41 +462,76 @@ void abort_chant(hierro::World& world, bool forced) {
 
 void cast_chant_spell(hierro::World& world) {
   auto* session = world.try_resource<ChantSession>();
+  const auto close_session = [&](float lock_time) {
+    if (!session) {
+      return;
+    }
+    session->active = false;
+    session->held_by_space = false;
+    session->tier = 0;
+    session->segment_index = 0;
+    session->char_index = 0;
+    session->branches_visible = false;
+    session->action_lock = lock_time;
+    session->status.clear();
+  };
+
   if (!session || !session->active || session->tier < 1) {
     if (session) {
       session->error_flash = 0.25f;
+      close_session(0.14f);
     }
     play_sfx(world, Sfx::Error, 0.5f);
     return;
   }
   const auto player_entity = find_player(world);
   if (player_entity == entt::null) {
+    close_session(0.14f);
     return;
   }
   auto& registry = world.registry();
   auto* player = registry.try_get<Player>(player_entity);
   auto* position = registry.try_get<Position2D>(player_entity);
   auto* mana = registry.try_get<PlayerMana>(player_entity);
+  auto* well = registry.try_get<ManaWell>(player_entity);
   auto* inventory = registry.try_get<Inventory>(player_entity);
   if (!player || !position || !mana || !inventory || player->dead) {
+    close_session(0.14f);
     return;
   }
   auto& weapon = inventory->slots[static_cast<std::size_t>(inventory->active)];
   if (weapon.broken) {
-    session->error_flash = 0.4f;
-    session->status = "ARM SHATTERED - CHOOSE ANOTHER SLOT";
+    if (auto* wave = world.try_resource<WaveState>(); wave) {
+      wave->sub_banner = "ARM SHATTERED - SWITCH WEAPON SLOT";
+      wave->banner_timer = std::max(wave->banner_timer, 1.4f);
+    }
     play_sfx(world, Sfx::Error, 0.75f);
+    close_session(0.16f);
     return;
   }
-  const int tier = std::max(1, std::min(3, session->tier));
-  const float mana_cost = tier == 1 ? 8.f : (tier == 2 ? 17.f : 31.f);
-  if (mana->available + 1e-3f < mana_cost) {
-    session->error_flash = 0.4f;
-    session->status = format("NEED %.0f MANA", mana_cost);
-    player->low_mana_flash = 0.7f;
+
+  constexpr float kTierCosts[4] = { 0.f, 6.f, 14.f, 24.f };
+  const int requested_tier = std::clamp(session->tier, 1, 3);
+  int cast_tier = requested_tier;
+  while (cast_tier > 1 && mana->available + 1e-3f < kTierCosts[cast_tier]) {
+    --cast_tier;
+  }
+  if (mana->available < 1.f) {
+    player->low_mana_flash = 0.75f;
+    player->mana_flash = std::max(player->mana_flash, 0.75f);
+    if (auto* wave = world.try_resource<WaveState>(); wave) {
+      wave->sub_banner = "NO MANA NEARBY - GATHER NEAR PLANTS OR POOLS";
+      wave->banner_timer = std::max(wave->banner_timer, 1.6f);
+    }
     play_sfx(world, Sfx::Error, 0.7f);
+    close_session(0.16f);
     return;
   }
+
+  const float mana_cost = std::min(mana->available, kTierCosts[cast_tier]);
+  const float power_ratio =
+    cast_tier == 1 ? std::clamp(mana->available / kTierCosts[1], 0.55f, 1.f) : 1.f;
+  const float purity_bonus = mana->corruption < 0.28f ? 1.22f : 1.f;
 
   const glm::vec2 center { position->x, position->y };
   const auto target = nearest_enemy(world, center, 32.f);
@@ -437,26 +545,29 @@ void cast_chant_spell(hierro::World& world) {
   const std::string& selected_branch = session->branches[
     static_cast<std::size_t>(std::clamp(session->branch_active, 0, 1))
   ];
-  const bool nova = session->branches_visible && selected_branch == "nova";
+  const bool nova = (cast_tier >= 3) || (session->branches_visible && selected_branch == "nova");
   const bool pierce_branch = session->branches_visible && selected_branch == "pierce";
   const bool vortex = session->branches_visible && selected_branch == "vortex";
   const bool pierce = weapon.kind == WeaponKind::Pyre || pierce_branch;
-  const float tier_multiplier = tier == 1 ? 1.f : (tier == 2 ? 2.2f : 4.5f);
-  const float power = (42.f + weapon.power * 22.f) * tier_multiplier;
-  (void)consume_mana(world, center, 5.5f, mana_cost);
+  const float tier_multiplier = cast_tier == 1 ? 1.f : (cast_tier == 2 ? 2.15f : 3.85f);
+  const float power =
+    (58.f + weapon.power * 24.f) * tier_multiplier * power_ratio * purity_bonus;
+  const float consume_radius = well ? well->capture_radius : 6.5f;
+  (void)consume_mana(world, center, consume_radius, mana_cost);
+  player->mana_flash = std::max(player->mana_flash, 0.7f);
   spawn_spell(
     world,
     true,
     center + direction * 1.1f,
     direction,
     weapon.element,
-    tier,
+    cast_tier,
     power,
     pierce,
     nova,
     vortex
   );
-  (void)damage_weapon(world, *inventory, inventory->active, 4.f + 5.f * float(tier));
+  (void)damage_weapon(world, *inventory, inventory->active, 4.f + 5.f * float(cast_tier));
   add_arc(
     world,
     center,
@@ -468,16 +579,23 @@ void cast_chant_spell(hierro::World& world) {
     0.22f
   );
   add_ring(world, center, 0.2f, 0.35f, 5.5f, { 0.65f, 0.95f, 1.f, 0.8f }, 0.5f);
-  spawn_effect_burst(world, center, { 0.6f, 1.4f, 1.8f, 0.85f }, 24 + tier * 16, 5.f + float(tier) * 1.5f, 0.8f);
-  add_shake(world, 0.35f + 0.18f * float(tier));
-  play_sfx(world, Sfx::MagicBoom, 0.7f + 0.1f * float(tier));
-  session->active = false;
-  session->tier = 0;
-  session->segment_index = 0;
-  session->char_index = 0;
-  session->branches_visible = false;
-  session->action_lock = 0.22f;
-  session->status.clear();
+  spawn_effect_burst(
+    world,
+    center,
+    { 0.6f, 1.4f, 1.8f, 0.85f },
+    24 + cast_tier * 16,
+    5.f + float(cast_tier) * 1.5f,
+    0.8f
+  );
+  add_shake(world, 0.35f + 0.18f * float(cast_tier));
+  play_sfx(world, Sfx::MagicBoom, 0.7f + 0.1f * float(cast_tier));
+  if (cast_tier < requested_tier) {
+    if (auto* wave = world.try_resource<WaveState>(); wave) {
+      wave->sub_banner = format("LOW MANA - CAST AT TIER %d", cast_tier);
+      wave->banner_timer = std::max(wave->banner_timer, 1.3f);
+    }
+  }
+  close_session(0.18f);
 }
 
 void start_wave(hierro::World& world, int requested_wave) {
@@ -494,34 +612,16 @@ void start_wave(hierro::World& world, int requested_wave) {
   const int strikers = total - casters;
   (void)strikers;
   const auto player_entity = find_player(world);
-  glm::vec2 player_position { 0.f, 0.f };
-  if (player_entity != entt::null) {
-    if (auto* position = world.registry().try_get<Position2D>(player_entity); position) {
-      player_position = { position->x, position->y };
-    }
-  }
-  float base_angle = rand01(world) * kTau;
+  (void)player_entity;
   for (int i = 0; i < total; ++i) {
-    const float angle = base_angle + float(i) / float(total) * kTau
-      + (rand01(world) - 0.5f) * 0.45f;
-    float radius_x = 16.5f;
-    float radius_z = 11.2f;
-    glm::vec2 point {
-      std::cos(angle) * radius_x,
-      std::sin(angle) * radius_z,
-    };
-    if (length_squared(point - player_position) < 6.f * 6.f) {
-      point = -point;
-    }
-    point.x = clampf(point.x, -kArenaHalfX + 1.4f, kArenaHalfX - 1.4f);
-    point.y = clampf(point.y, -kArenaHalfZ + 1.4f, kArenaHalfZ - 1.4f);
-    spawn_enemy(
-      world,
-      i < casters ? EnemyKind::Caster : EnemyKind::Striker,
-      point.x,
-      point.y,
-      wave.wave
-    );
+    const bool caster = i < casters;
+    float x = -15.f + (float(i) + 0.5f) / float(total) * 30.f
+      + (rand01(world) - 0.5f) * 1.8f;
+    x = clampf(x, -kArenaHalfX + 1.f, kArenaHalfX - 1.f);
+    const float y = caster
+      ? 3.0f + rand01(world) * 4.5f
+      : 8.0f + rand01(world) * 1.2f;
+    spawn_enemy(world, caster ? EnemyKind::Caster : EnemyKind::Striker, x, y, wave.wave);
     ++wave.spawned;
   }
   wave.sub_banner = format("%d HOSTILES | PURITY PRESSURE %d%%", total, wave.wave * 6);
@@ -577,10 +677,7 @@ void reset_run(hierro::World& world) {
     if (auto* player = registry.try_get<Player>(player_entity); player) {
       *player = Player {};
     }
-    if (auto* position = registry.try_get<Position2D>(player_entity); position) {
-      position->x = 0.f;
-      position->y = 0.f;
-    }
+    physics::move_to_logic(world, player_entity, { -11.2f, -4.2f });
     if (auto* velocity = registry.try_get<Velocity2D>(player_entity); velocity) {
       *velocity = Velocity2D {};
     }
@@ -601,14 +698,19 @@ void reset_run(hierro::World& world) {
     assignment->last_target = entt::null;
   }
   if (auto* rig = world.try_resource<CameraRig>(); rig) {
-    rig->focus = { 0.f, 0.f };
+    rig->focus = { 640.f, 360.f };
     rig->shake = 0.f;
   }
   if (auto* flash = world.try_resource<ScreenFlash>(); flash) {
     flash->life = 0.f;
   }
-  if (auto* canvas = world.try_resource<PixelCanvas>(); canvas) {
-    canvas->sparks.clear();
+  if (auto* effects = world.try_resource<Effects>(); effects) {
+    effects->sparks.clear();
+  }
+  if (auto* visual = world.try_resource<PlayerVisualState>(); visual) {
+    visual->afterimages.clear();
+    visual->scarf_ready = false;
+    visual->squash = 0.f;
   }
   reset_mana_field(world);
   seed_mana_field(world);

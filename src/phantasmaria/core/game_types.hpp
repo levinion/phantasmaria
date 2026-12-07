@@ -13,8 +13,21 @@
 
 namespace phantasmaria {
 
-inline constexpr float kArenaHalfX = 20.f;
-inline constexpr float kArenaHalfZ = 14.f;
+// Side-view world: 1280 x 720 render pixels (hierro::scene2d has +Y downward).
+// Gameplay logic stays in meters with +Y upward; render_from_logic flips Y.
+inline constexpr float kWorldScale = 32.f;
+inline constexpr float kWorldCenterX = 640.f;
+inline constexpr float kWorldCenterY = 360.f;
+inline constexpr float kArenaHalfX = 18.f;
+inline constexpr float kArenaHalfZ = 10.f;
+
+inline glm::vec2 render_from_logic(glm::vec2 logic) {
+  return { kWorldCenterX + logic.x * kWorldScale, kWorldCenterY - logic.y * kWorldScale };
+}
+
+inline glm::vec2 logic_from_render(glm::vec2 render) {
+  return { (render.x - kWorldCenterX) / kWorldScale, -(render.y - kWorldCenterY) / kWorldScale };
+}
 inline constexpr std::size_t kMaxManaParticles = 1100;
 inline constexpr std::size_t kManaGridCols = 24;
 inline constexpr std::size_t kManaGridRows = 18;
@@ -99,11 +112,11 @@ struct ParticleTuning {
 
 struct ManaTuning {
   float sigma = 1.8f;
-  float G = 3.8f;
+  float G = 4.2f;
   float epsilon = 0.08f;
   int radius = 2;
-  float energy_scale = 0.16f;
-  float well_pull = 0.95f;
+  float energy_scale = 0.38f;
+  float well_pull = 1.05f;
   float swirl = 1.35f;
   float corruption_rate = 0.f;
 };
@@ -200,11 +213,22 @@ struct Player {
   float facing = 0.f;
   float invulnerability = 0.f;
   float flash_cooldown = 0.f;
+  float warp_cooldown = 0.f;
   float sword_cooldown = 0.f;
   float parry_timer = 0.f;
   float corruption = 0.f;
   float low_mana_flash = 0.f;
+  float mana_sight = 0.f;
+  float mana_flash = 0.f;
+  float space_hold_time = 0.f;
+  bool space_was_down = false;
+  bool space_chant_triggered = false;
   bool dead = false;
+  bool grounded = false;
+  float coyote_time = 0.f;
+  float jump_buffer = 0.f;
+  int jump_count = 0;
+  float dash_timer = 0.f;
 };
 
 struct PlayerMana {
@@ -233,6 +257,7 @@ struct Inventory {
 
 struct ChantSession {
   bool active = false;
+  bool held_by_space = false;
   int tier = 0;
   int segment_index = 0;
   std::size_t char_index = 0;
@@ -268,6 +293,7 @@ struct Enemy {
   int cast_tier = 0;
   bool dead = false;
   bool dash_hit = false;
+  float hit_flash = 0.f;
   glm::vec2 dash_direction { 0.f, 1.f };
 };
 
@@ -320,22 +346,9 @@ struct SpellProjectile {
 // Procedural arena / effect data
 // ---------------------------------------------------------------------------
 
-struct ArenaAssets {
-  hierro::TextureHandle player {};
-  hierro::TextureHandle striker {};
-  hierro::TextureHandle caster {};
-  hierro::TextureHandle anchor {};
-  hierro::TextureHandle spell_fire {};
-  hierro::TextureHandle spell_volt {};
-  hierro::TextureHandle spell_verdant {};
-  hierro::TextureHandle spell_void {};
-  hierro::TextureHandle glow {};
-  hierro::TextureHandle spark {};
-};
-
 struct CameraRig {
   entt::entity camera = entt::null;
-  glm::vec2 focus { 0.f };
+  glm::vec2 focus { kWorldCenterX, kWorldCenterY };
   float shake = 0.f;
   float elapsed = 0.f;
 };
@@ -381,10 +394,21 @@ struct EffectArc {
   float max_life = 0.18f;
 };
 
+struct EffectSpark {
+  glm::vec2 position { 0.f };
+  glm::vec2 velocity { 0.f };
+  glm::vec4 color { 1.f };
+  float radius = 2.f;
+  float life = 0.4f;
+  float max_life = 0.4f;
+  float gravity = 0.f;
+};
+
 struct Effects {
   std::vector<EffectLine> lines;
   std::vector<EffectRing> rings;
   std::vector<EffectArc> arcs;
+  std::vector<EffectSpark> sparks;
 };
 
 struct FractalPlant {
@@ -395,11 +419,30 @@ struct FractalPlant {
 
 struct PlantTag {};
 
+struct PhysicsActorTag {};
+
 struct SpawnedLight {
   entt::entity owner = entt::null;
   float base_intensity = 2.f;
   float pulse_speed = 2.f;
   glm::vec3 color { 0.2f, 1.f, 0.7f };
+};
+
+struct Afterimage {
+  glm::vec2 position { 0.f };
+  float facing = 1.f;
+  glm::vec4 color { 0.25f, 1.2f, 1.5f, 0.7f };
+  float life = 0.24f;
+  float max_life = 0.24f;
+};
+
+struct PlayerVisualState {
+  std::array<glm::vec2, 7> scarf {};
+  bool scarf_ready = false;
+  std::vector<Afterimage> afterimages;
+  float squash = 0.f;
+  float afterimage_timer = 0.f;
+  bool was_grounded = false;
 };
 
 struct Rng {

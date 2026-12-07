@@ -274,7 +274,7 @@ void draw_tag_labels(hierro::World& world) {
     const auto& position = registry.get<Position2D>(entity);
     const auto projected = project_to_screen(
       world,
-      { position.x, position.y },
+      render_from_logic({ position.x, position.y }),
       logical_width,
       logical_height
     );
@@ -423,10 +423,11 @@ void draw_hud(hierro::World& world) {
   // Top-left vitals card.
   const float vitals_width = 330.f * scale;
   const float vitals_height = 132.f * scale;
-  glass(ctx, margin, margin, vitals_width, vitals_height, 14.f, 0x140b25ddu);
-  text(ctx, margin + 16.f * scale, margin + 10.f * scale, "PHANTASMARIA // IRIDESCENCE", 0x8fd7ffccu, 0.84f);
+  glass(ctx, margin, margin, vitals_width, vitals_height, 14.f, 0x09121ed8u);
+  text(ctx, margin + 16.f * scale, margin + 10.f * scale, "PHANTASMARIA // SPIRE XII", 0x9ce2ffccu, 0.84f);
   const float hp_fraction = player && player->max_health > 0.f ? player->health / player->max_health : 0.f;
-  const float mana_fraction = mana ? std::clamp(mana->available / 200.f, 0.f, 1.f) : 0.f;
+  const float mana_available = mana ? mana->available : 0.f;
+  const float mana_fraction = std::clamp(mana_available / 60.f, 0.f, 1.f);
   const float corruption = player ? player->corruption : 0.f;
   const uint32_t mana_color = mix_color(rgba(100, 242, 255, 255), rgba(255, 58, 146, 255), corruption);
   text(
@@ -442,10 +443,24 @@ void draw_hud(hierro::World& world) {
     ctx,
     margin + 16.f * scale,
     margin + 61.f * scale,
-    game::format("MANA %5.1f", mana ? mana->available : 0.f),
+    game::format("MANA %4.1f", mana_available),
     mana_color,
     0.8f
   );
+  if (player && player->mana_sight > 0.25f) {
+    text(ctx, margin + 132.f * scale, margin + 62.f * scale, "ARCANE SIGHT", 0x7ae8ffffu, 0.68f);
+  } else if (player && player->warp_cooldown > 0.05f) {
+    text(
+      ctx,
+      margin + 132.f * scale,
+      margin + 62.f * scale,
+      game::format("WARP CD %.1fs", player->warp_cooldown),
+      0xffcf88ffu,
+      0.68f
+    );
+  } else if (mana_available >= 6.f && corruption < 0.28f) {
+    text(ctx, margin + 132.f * scale, margin + 62.f * scale, "PURE +22% SPELL", 0x8cf4e0ffu, 0.66f);
+  }
   bar(ctx, margin + 16.f * scale, margin + 76.f * scale, vitals_width - 32.f * scale, 9.f * scale, mana_fraction, mana_color);
   text(
     ctx,
@@ -485,7 +500,7 @@ void draw_hud(hierro::World& world) {
     const float banner_height = wave->game_over ? 202.f * scale : 52.f * scale;
     const float banner_x = logical_width * 0.5f - banner_width * 0.5f;
     const float banner_y = margin + 4.f * scale;
-    glass(ctx, banner_x, banner_y, banner_width, banner_height, 13.f, 0x130a24dd);
+    glass(ctx, banner_x, banner_y, banner_width, banner_height, 13.f, 0x0a1320d8u);
     if (wave->game_over) {
       text_centered(ctx, logical_width * 0.5f, banner_y + 28.f * scale, "YOU DIED", rgba(255, 96, 116, 255), 2.2f);
       text_centered(
@@ -619,19 +634,28 @@ void draw_hud(hierro::World& world) {
     const float chant_y = logical_height - margin - 68.f * scale - 16.f * scale - chant_height;
     glass(ctx, chant_x, chant_y, chant_width, chant_height, 14.f, 0x0d1020dd);
     const uint32_t tier_color = session->tier >= 3 ? rgba(255, 148, 84, 255)
-      : (session->tier == 2 ? rgba(143, 224, 255, 255) : rgba(190, 168, 255, 255));
+      : (session->tier == 2 ? rgba(143, 224, 255, 255)
+                            : (session->tier == 1 ? rgba(190, 168, 255, 255) : rgba(124, 228, 255, 255)));
+    const std::string chant_header = session->tier == 0
+      ? game::format("ARCANE SIGHT  |  MANA %.0f  |  COST T1:6  T2:14  T3:24", mana_available)
+      : game::format(
+          "CHANT TIER %d  |  COST %d MANA (HAVE %.0f)  |  x%s",
+          session->tier,
+          session->tier == 1 ? 6 : (session->tier == 2 ? 14 : 24),
+          mana_available,
+          session->tier == 1 ? "1.0" : (session->tier == 2 ? "2.15" : "3.85")
+        );
     text(
       ctx,
       chant_x + 18.f * scale,
       chant_y + 10.f * scale,
-      game::format("CHANT MODE  |  TIER %d  |  x%s", session->tier,
-                   session->tier == 1 ? "1.0" : (session->tier == 2 ? "2.2" : "4.5")),
+      chant_header,
       tier_color,
-      0.82f
+      0.8f
     );
     text(
       ctx,
-      chant_x + chant_width - 160.f * scale,
+      chant_x + chant_width - 270.f * scale,
       chant_y + 10.f * scale,
       session->status,
       session->error_flash > 0.f ? rgba(255, 96, 120, 255) : 0x7f97acffu,
@@ -715,9 +739,11 @@ void draw_hud(hierro::World& world) {
       ctx,
       chant_x + 18.f * scale,
       hint_y,
-      "SPACE  RELEASE  |  ESC / ARROWS  ABORT  |  TYPE THE TRUE WORDS",
+      session->held_by_space
+        ? "RELEASE SPACE TO CAST (OR EXIT AT TIER 0)  |  TYPE TRUE WORDS  |  1/2 BRANCH  |  ESC ABORT"
+        : "SPACE / ENTER  CAST  |  ESC / ARROWS  ABORT  |  TYPE TRUE WORDS  |  1/2 BRANCH",
       0x7d93a8ffu,
-      0.63f
+      0.62f
     );
     if (session->error_flash > 0.f) {
       rounded(
@@ -742,15 +768,15 @@ void draw_hud(hierro::World& world) {
     text_centered(ctx, logical_width * 0.5f, y + 5.f * scale, buffer, 0xffe3a1ffu, 0.86f);
   }
 
-  // Compact control legend.
+  // Compact control legend (sized to never overlap the bottom-center weapon slots).
   const float legend_x = margin;
-  const float legend_y = logical_height - margin - 58.f * scale;
+  const float legend_y = logical_height - margin - 42.f * scale;
   rounded(
     ctx,
     legend_x - 8.f * scale,
     legend_y - 6.f * scale,
-    400.f * scale,
-    38.f * scale,
+    392.f * scale,
+    36.f * scale,
     8.f * scale,
     0x070b12b8u,
     0xffffff16u,
@@ -760,17 +786,17 @@ void draw_hud(hierro::World& world) {
     ctx,
     legend_x,
     legend_y,
-    "WASD  FLASH   |   SPACE  BLADE   |   SHIFT  PARRY",
+    "A/D MOVE | W JUMP | TAP SPACE BLADE | SHIFT PARRY",
     0xa9bed0ffu,
-    0.68f
+    0.56f
   );
   text(
     ctx,
     legend_x,
-    legend_y + 17.f * scale,
-    "FGHJKL  WARP   |   TAB  CHANT   |   1-3  ARMS   |   F1  DEBUG",
+    legend_y + 15.f * scale,
+    "HOLD SPACE MANA+CHANT | FGHJKL WARP(MANA) | 1-3",
     0xa9bed0ffu,
-    0.68f
+    0.56f
   );
 
   // Top-right status glyphs on a dark plaque so the backdrop cannot wash them out.
@@ -783,8 +809,8 @@ void draw_hud(hierro::World& world) {
     status_width,
     38.f * scale,
     8.f * scale,
-    0x0c0616ccu,
-    0xffffff22u,
+    0x08111dccu,
+    0x88c8ff28u,
     1.f
   );
   text(
@@ -792,7 +818,7 @@ void draw_hud(hierro::World& world) {
     status_x,
     margin + 2.f * scale,
     "DEMON LORD'S TOWER // FLOOR XII",
-    0xd7b4ffu,
+    0x9fd8f0ffu,
     0.58f
   );
   if (time) {

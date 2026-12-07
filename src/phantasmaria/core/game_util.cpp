@@ -1,11 +1,11 @@
 #include "phantasmaria/core/game_util.hpp"
 
 #include <hierro/core/world.hpp>
-#include "phantasmaria/arena/pixel_canvas.hpp"
+#include "phantasmaria/arena/falling_sand.hpp"
+#include "phantasmaria/mana/mana_field.hpp"
 
+#include <hierro/physics2d.hpp>
 #include <hierro/scene2d/components_2d.hpp>
-#include <hierro/scene2d/gizmos_2d_plugin.hpp>
-#include <hierro/scene2d/particle_2d_plugin.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -182,9 +182,6 @@ void deactivate_particle(hierro::World& world, entt::entity entity) {
     return;
   }
   particle->active = false;
-  if (auto* sprite = registry.try_get<hierro::Sprite>(entity); sprite) {
-    sprite->visible = false;
-  }
   if (auto* offset = registry.try_get<RenderOffset2D>(entity); offset) {
     offset->x = 0.f;
     offset->y = 0.f;
@@ -199,10 +196,10 @@ void deactivate_particle(hierro::World& world, entt::entity entity) {
 
 glm::vec4 mana_color(float corruption) {
   const float t = clampf(corruption, 0.f, 1.f);
-  const glm::vec4 pure { 0.14f, 1.0f, 1.22f, 0.115f };
-  const glm::vec4 emerald { 0.15f, 0.92f, 0.62f, 0.115f };
-  const glm::vec4 rose { 0.95f, 0.07f, 0.72f, 0.115f };
-  const glm::vec4 violet { 0.68f, 0.025f, 1.08f, 0.115f };
+  const glm::vec4 pure { 0.24f, 0.92f, 1.0f, 0.85f };
+  const glm::vec4 emerald { 0.16f, 0.86f, 0.62f, 0.85f };
+  const glm::vec4 rose { 1.0f, 0.20f, 0.52f, 0.85f };
+  const glm::vec4 violet { 0.68f, 0.18f, 1.0f, 0.85f };
   if (t < 0.28f) {
     return glm::mix(pure, emerald, t / 0.28f);
   }
@@ -222,20 +219,17 @@ ManaParticle* spawn_mana(
   float vy
 ) {
   auto* pool = world.try_resource<ManaPool>();
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!pool || !assets || !assets->glow.valid() || pool->entities.empty()) {
+  if (!pool || pool->entities.empty()) {
     return nullptr;
   }
   auto& registry = world.registry();
   entt::entity entity = entt::null;
-  const std::size_t count = pool->entities.size();
-  for (std::size_t i = 0; i < count; ++i) {
-    const std::size_t index = (pool->cursor + i) % count;
+  for (std::size_t i = 0; i < pool->entities.size(); ++i) {
+    const std::size_t index = (pool->cursor + i) % pool->entities.size();
     const auto candidate = pool->entities[index];
-    auto* particle = registry.try_get<ManaParticle>(candidate);
-    if (particle && !particle->active) {
+    if (auto* particle = registry.try_get<ManaParticle>(candidate); particle && !particle->active) {
       entity = candidate;
-      pool->cursor = static_cast<uint32_t>((index + 1) % count);
+      pool->cursor = static_cast<uint32_t>((index + 1) % pool->entities.size());
       break;
     }
   }
@@ -261,17 +255,11 @@ ManaParticle* spawn_mana(
   auto* position = registry.try_get<Position2D>(entity);
   auto* velocity = registry.try_get<Velocity2D>(entity);
   auto* purity = registry.try_get<ManaPurity>(entity);
-  auto* transform = registry.try_get<hierro::Transform2d>(entity);
-  auto* sprite = registry.try_get<hierro::Sprite>(entity);
-  auto* scale = registry.try_get<VisualScale>(entity);
   auto* offset = registry.try_get<RenderOffset2D>(entity);
-  if (
-    !particle || !position || !velocity || !purity || !transform || !sprite || !scale
-    || !offset
-  ) {
+  auto* scale = registry.try_get<VisualScale>(entity);
+  if (!particle || !position || !velocity || !purity || !offset || !scale) {
     return nullptr;
   }
-
   const float safe_energy = std::max(energy, 0.15f);
   const float safe_corruption = clampf(corruption, 0.f, 1.f);
   particle->active = true;
@@ -284,15 +272,6 @@ ManaParticle* spawn_mana(
   position->y = y;
   velocity->vx = vx;
   velocity->vy = vy;
-  transform->position = { x, y };
-  transform->scale = { 1.f, 1.f };
-  sprite->texture = assets->glow;
-  sprite->size = { 0.38f, 0.38f };
-  sprite->color = mana_color(safe_corruption);
-  sprite->blend = hierro::BlendMode::eAdditive;
-  sprite->z_order = 18.f;
-  sprite->flip_y = true;
-  sprite->visible = false;
   scale->value = 0.55f + safe_energy * 0.18f;
   offset->x = 0.f;
   offset->y = 0.f;
@@ -300,6 +279,7 @@ ManaParticle* spawn_mana(
   ++pool->active;
   return particle;
 }
+
 
 void burst_mana(
   hierro::World& world,
@@ -338,9 +318,6 @@ void reset_mana_field(hierro::World& world) {
       continue;
     }
     particle->active = false;
-    if (auto* sprite = registry.try_get<hierro::Sprite>(entity); sprite) {
-      sprite->visible = false;
-    }
     particle->lift = 0.f;
   }
   pool->active = 0;
@@ -409,10 +386,6 @@ float consume_mana(hierro::World& world, glm::vec2 center, float radius, float a
   if (amount <= 0.f) {
     return 0.f;
   }
-  const auto player_mana = sample_player_mana(world, center, radius);
-  if (player_mana.available + 1e-3f < amount) {
-    return 0.f;
-  }
   auto* grid = world.try_resource<ManaGrid>();
   if (!grid) {
     return 0.f;
@@ -466,7 +439,7 @@ float consume_mana(hierro::World& world, glm::vec2 center, float radius, float a
       deactivate_particle(world, entity);
     }
   }
-  return amount - remaining;
+  return std::max(0.f, amount - remaining * energy_scale);
 }
 
 PlayerMana sample_player_mana(hierro::World& world, glm::vec2 center, float radius) {
@@ -600,15 +573,31 @@ void add_ring(
       .max_life = std::max(life, 0.01f),
     }
   );
-  spawn_pixel_burst(
+  spawn_effect_burst(
     world,
     center,
     color,
     8 + int(target_radius * 2.2f),
     2.2f + target_radius * 0.65f,
-    -1.2f,
-    color.a
+    std::max(1.2f, target_radius * 0.35f)
   );
+  if (target_radius >= 2.2f) {
+    if (auto* sand = world.try_resource<FallingSand>(); sand) {
+      const glm::vec2 render_center = render_from_logic(center);
+      if (target_radius >= 3.f) {
+        falling_sand_blast(*sand, render_center, target_radius * kWorldScale * 0.82f);
+      }
+      const bool warm = color.r > color.b + 0.25f;
+      falling_sand_sprinkle(
+        *sand,
+        render_center,
+        target_radius * kWorldScale * 0.35f,
+        warm ? SandCell::Ember : SandCell::LiquidMana,
+        warm ? 10 : 8,
+        warm ? 2.2f : 0.f
+      );
+    }
+  }
 }
 
 void add_arc(
@@ -634,14 +623,13 @@ void add_arc(
       .max_life = std::max(life, 0.01f),
     }
   );
-  spawn_pixel_burst(
+  spawn_effect_burst(
     world,
     center + glm::vec2(std::cos(facing), std::sin(facing)) * radius * 0.55f,
     color,
     10,
     radius * 1.6f,
-    -0.8f,
-    color.a
+    std::max(1.f, radius * 0.22f)
   );
 }
 
@@ -662,14 +650,13 @@ void add_line(
       .max_life = std::max(life, 0.01f),
     }
   );
-  spawn_pixel_burst(
+  spawn_effect_burst(
     world,
     glm::vec2((a.x + b.x) * 0.5f, (a.z + b.z) * 0.5f),
     color,
     4,
     1.8f,
-    -0.5f,
-    color.a
+    1.2f
   );
 }
 
@@ -688,10 +675,6 @@ entt::entity spawn_enemy(
   float y,
   int wave
 ) {
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!assets || !(kind == EnemyKind::Striker ? assets->striker : assets->caster).valid()) {
-    return entt::null;
-  }
   const bool striker = kind == EnemyKind::Striker;
   const float base_health = striker ? 54.f : 38.f;
   Enemy enemy;
@@ -700,13 +683,24 @@ entt::entity spawn_enemy(
   enemy.max_health = enemy.health;
   enemy.speed = striker ? 2.35f + float(wave) * 0.06f : 1.65f;
   enemy.attack_cooldown = 0.7f + rand01(world) * 1.2f;
-  enemy.facing = rand01(world) * kTau;
+  enemy.facing = (rand01(world) - 0.5f) * 0.4f;
 
+  const glm::vec2 render = render_from_logic({ x, y });
   const auto entity = world.spawn(
     Position2D { x, y },
     Velocity2D {},
     VisualScale { 1.f },
     Facing2D { enemy.facing, false, 0.f },
+    hierro::Transform2d { .position = render },
+    hierro::Velocity2d {},
+    hierro::RigidBody2d {
+      .type = hierro::BodyType2d::Dynamic,
+      .fixed_rotation = true,
+      .linear_damping = 0.4f,
+      .gravity_scale = striker ? 1.f : 0.f,
+    },
+    hierro::Collider2d::capsule(striker ? 56.f : 60.f, striker ? 13.f : 15.f),
+    PhysicsActorTag {},
     ManaWell { .intensity = 1.9f + float(wave) * 0.08f, .capture_radius = 3.1f },
     TagEntity { .text = {}, .kind = TagKind::Enemy, .height = striker ? 2.15f : 2.95f },
     enemy
@@ -715,19 +709,13 @@ entt::entity spawn_enemy(
 }
 
 entt::entity spawn_plant(hierro::World& world, float x, float y, bool temporary) {
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!assets || !assets->glow.valid()) {
-    return entt::null;
-  }
   const float growth = temporary ? 0.08f : 1.f;
-  const float spin = rand01(world) * kTau;
   const uint32_t seed = uint32_t(rand01(world) * 4294967295.f);
   const auto entity = world.spawn(
     Position2D { x, y },
     Velocity2D {},
     VisualScale { growth },
-    Facing2D { spin, true, 0.18f + rand01(world) * 0.15f },
-    hierro::Transform2d { .position = { x, y } },
+    Facing2D { 0.f, true, 0.18f + rand01(world) * 0.15f },
     ManaWell { .intensity = 2.15f, .capture_radius = 3.2f },
     ManaProducer {
       .density = 7.5f,
@@ -739,29 +727,6 @@ entt::entity spawn_plant(hierro::World& world, float x, float y, bool temporary)
     FractalPlant { .growth = growth, .temporary = temporary, .seed = seed },
     PlantTag {}
   );
-
-  const auto glow = world.spawn(
-    Position2D { x, y },
-    hierro::Transform2d { .position = { x, y } },
-    hierro::Sprite {
-      .texture = assets->glow,
-      .size = { 2.0f, 2.0f },
-      .color = { 0.14f, 1.0f, 0.42f, 0.11f },
-      .z_order = 8.f,
-      .flip_y = true,
-      .blend = hierro::BlendMode::eAdditive,
-    },
-    Follow2D { .target = entity },
-    RenderOffset2D { .height = 0.45f },
-    SpawnedLight {
-      .owner = entity,
-      .base_intensity = 1.65f,
-      .pulse_speed = 1.7f + rand01(world) * 0.8f,
-      .color = glm::vec3(0.2f, 1.f, 0.65f),
-    }
-  );
-  (void)glow;
-  (void)assets;
   burst_mana(world, x, y, temporary ? 10 : 4, 0.f, 2.4f, 1.3f);
   add_ring(world, { x, y }, 0.12f, 0.3f, 2.8f, { 0.25f, 1.f, 0.6f, 0.7f }, 0.6f);
   return entity;
@@ -779,41 +744,22 @@ entt::entity spawn_spell(
   bool nova,
   bool vortex
 ) {
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!assets) {
-    return entt::null;
-  }
-  hierro::TextureHandle texture = assets->spell_void;
+  const auto normalized = safe_normalize(direction);
   float speed = 14.f;
   if (from_player) {
     switch (element) {
-      case Element::Fire:
-        texture = assets->spell_fire;
-        speed = 28.f;
-        break;
-      case Element::Volt:
-        texture = assets->spell_volt;
-        speed = 35.f;
-        break;
-      case Element::Verdant:
-        texture = assets->spell_verdant;
-        speed = 20.f;
-        break;
-      case Element::Void:
-        texture = assets->spell_void;
-        speed = 16.f;
-        break;
+      case Element::Fire: speed = 28.f; break;
+      case Element::Volt: speed = 35.f; break;
+      case Element::Verdant: speed = 20.f; break;
+      case Element::Void: speed = 16.f; break;
     }
   }
-  if (!texture.valid()) {
-    return entt::null;
-  }
-  const auto normalized = safe_normalize(direction);
   const float radius = from_player ? 0.42f + 0.06f * float(tier) : 0.52f;
   const auto entity = world.spawn(
     Position2D { position.x, position.y },
     Velocity2D { normalized.x * speed, normalized.y * speed },
-    VisualScale { 1.f },
+    VisualScale { radius * 3.f },
+    Facing2D { std::atan2(normalized.y, normalized.x), true, 2.f + float(tier) },
     SpellProjectile {
       .from_player = from_player,
       .tier = static_cast<uint8_t>(std::max(1, std::min(3, tier))),
@@ -831,15 +777,7 @@ entt::entity spawn_spell(
       .source = find_player(world),
     }
   );
-  add_ring(
-    world,
-    position,
-    0.2f,
-    0.2f,
-    1.3f,
-    glm::vec4(element_color(element), 0.7f),
-    0.24f
-  );
+  add_ring(world, position, 0.2f, 0.2f, 1.3f, glm::vec4(element_color(element), 0.7f), 0.24f);
   return entity;
 }
 
@@ -851,37 +789,26 @@ void spawn_effect_burst(
   float speed,
   float size
 ) {
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!assets || !assets->glow.valid()) {
-    return;
+  auto& effects = world.ensure_resource<Effects>();
+  count = std::clamp(count, 0, 96);
+  if (effects.sparks.size() + std::size_t(count) > 2400u) {
+    effects.sparks.erase(
+      effects.sparks.begin(),
+      effects.sparks.begin() + std::ptrdiff_t(effects.sparks.size() + count - 2400u)
+    );
   }
-  const auto entity = world.spawn(
-    hierro::Transform2d { .position = center },
-    hierro::ParticleEmitter2d {
-      .active = true,
-      .emit_rate = 0.f,
-      .max_particles = static_cast<uint32_t>(std::max(count, 1)),
-      .lifetime_min = 0.22f,
-      .lifetime_max = 0.7f,
-      .speed_min = speed * 0.25f,
-      .speed_max = speed,
-      .direction_rad = 0.f,
-      .spread_rad = kTau,
-      .gravity = { 0.f, -1.5f },
-      .damping = 1.7f,
-      .start_color = color,
-      .end_color = { color.r, color.g, color.b, 0.f },
-      .start_size = size,
-      .end_size = size * 0.08f,
-      .blend = hierro::BlendMode::eAdditive,
-      .z_order = 28.f,
-      .texture = assets->glow,
-    },
-    FxBurst { .life = 0.9f }
-  );
-  auto* emitter = world.registry().try_get<hierro::ParticleEmitter2d>(entity);
-  if (emitter) {
-    emitter->burst(static_cast<uint32_t>(std::max(count, 1)));
+  for (int i = 0; i < count; ++i) {
+    const float angle = rand01(world) * kTau;
+    const float magnitude = speed * (0.25f + rand01(world) * 0.9f);
+    EffectSpark spark;
+    spark.position = center;
+    spark.velocity = { std::cos(angle) * magnitude, std::sin(angle) * magnitude };
+    spark.color = color;
+    spark.radius = std::max(1.2f, size * (0.55f + rand01(world) * 1.15f));
+    spark.life = 0.25f + rand01(world) * 0.6f;
+    spark.max_life = spark.life;
+    spark.gravity = -2.2f;
+    effects.sparks.push_back(spark);
   }
 }
 
@@ -894,73 +821,144 @@ void spawn_screen_flash(hierro::World& world, glm::vec4 color, float duration) {
 
 void update_effects(hierro::World& world, float dt) {
   auto* effects = world.try_resource<Effects>();
-  auto* gizmos = world.try_resource<hierro::Gizmos2d>();
+  auto* queue = world.try_resource<hierro::Shape2dQueue>();
   if (!effects) {
     return;
   }
-  if (gizmos) {
+  if (queue) {
+    // Note: hierro::BlendMode::eAdditive uses SrcFactor=eOne (ignoring .a), so all
+    // SDF shapes (Capsule/Ring/Arc/Circle) MUST use eAlpha with HDR rgb, while
+    // RadialGlow uses eAdditive with intensity premultiplied into .rgb.
     for (const auto& line : effects->lines) {
       const float alpha = clampf(line.life / line.max_life, 0.f, 1.f);
-      auto color = line.color;
-      color.a *= alpha;
-      const float lift = (line.a.z + line.b.z) * 0.12f;
-      gizmos->line(
-        { line.a.x, line.a.y + lift },
-        { line.b.x, line.b.y + lift },
-        { color.r * 1.35f, color.g * 1.35f, color.b * 1.35f, color.a }
-      );
-    }
-    for (auto& ring : effects->rings) {
-      const float alpha = clampf(ring.life / ring.max_life, 0.f, 1.f);
-      auto color = ring.color;
-      color.a *= alpha;
-      const float eased = 1.f - (1.f - alpha) * (1.f - alpha);
-      const float radius = ring.radius + (ring.target_radius - ring.radius) * eased;
-      const glm::vec2 center = ring.center + glm::vec2(0.f, ring.height * 0.12f);
-      gizmos->circle(
-        center,
-        radius,
-        { color.r * 1.45f, color.g * 1.45f, color.b * 1.45f, color.a },
-        48
-      );
-      if (radius > 0.7f) {
-        gizmos->circle(
-          center,
-          std::max(0.05f, radius - 0.08f),
-          { color.r, color.g, color.b, color.a * 0.35f },
-          40
-        );
+      const float fade = alpha * alpha;
+      const glm::vec2 a = render_from_logic({ line.a.x, line.a.z });
+      const glm::vec2 b = render_from_logic({ line.b.x, line.b.z });
+      const glm::vec2 delta = b - a;
+      if (length_squared(delta) < 1.f) {
+        continue;
       }
+      const float angle = std::atan2(delta.y, delta.x);
+      const glm::vec2 mid = (a + b) * 0.5f;
+
+      auto outer = hierro::Shape2d::capsule(
+        a,
+        b,
+        6.5f * alpha + 1.5f,
+        { line.color.r * 1.25f, line.color.g * 1.25f, line.color.b * 1.25f, line.color.a * fade * 0.45f }
+      );
+      outer.z_order = 42.f;
+      outer.blend = hierro::BlendMode::eAlpha;
+      queue->items.push_back(hierro::Shape2dItem { outer, hierro::Transform2d { .position = mid, .rotation = angle } });
+
+      auto core = hierro::Shape2d::capsule(
+        a,
+        b,
+        2.2f * alpha + 0.6f,
+        { 1.85f, 1.92f, 2.0f, line.color.a * fade * 0.92f }
+      );
+      core.z_order = 42.1f;
+      core.blend = hierro::BlendMode::eAlpha;
+      queue->items.push_back(hierro::Shape2dItem { core, hierro::Transform2d { .position = mid, .rotation = angle } });
+    }
+    for (const auto& ring : effects->rings) {
+      const float alpha = clampf(ring.life / ring.max_life, 0.f, 1.f);
+      const float eased = 1.f - (1.f - alpha) * (1.f - alpha);
+      const float radius = (ring.radius + (ring.target_radius - ring.radius) * eased) * kWorldScale;
+      const glm::vec2 center = render_from_logic(ring.center);
+
+      auto outer = hierro::Shape2d::ring(
+        radius,
+        std::max(3.2f, radius * 0.08f) * alpha + 1.f,
+        { ring.color.r * 1.35f, ring.color.g * 1.35f, ring.color.b * 1.35f, ring.color.a * alpha * 0.48f }
+      );
+      outer.z_order = 42.f;
+      outer.blend = hierro::BlendMode::eAlpha;
+      queue->items.push_back(hierro::Shape2dItem { outer, hierro::Transform2d { .position = center } });
+
+      auto crisp = hierro::Shape2d::ring(
+        radius,
+        std::max(1.2f, radius * 0.025f) * alpha + 0.6f,
+        {
+          0.6f + ring.color.r * 1.3f,
+          0.6f + ring.color.g * 1.3f,
+          0.6f + ring.color.b * 1.3f,
+          ring.color.a * alpha * 0.9f,
+        }
+      );
+      crisp.z_order = 42.1f;
+      crisp.blend = hierro::BlendMode::eAlpha;
+      queue->items.push_back(hierro::Shape2dItem { crisp, hierro::Transform2d { .position = center } });
     }
     for (const auto& arc : effects->arcs) {
       const float alpha = clampf(arc.life / arc.max_life, 0.f, 1.f);
-      auto color = arc.color;
-      color.a *= alpha;
-      const glm::vec2 center = arc.center + glm::vec2(0.f, arc.height * 0.12f);
-      constexpr int segments = 22;
-      glm::vec2 previous {};
-      for (int i = 0; i <= segments; ++i) {
-        const float t = float(i) / float(segments);
-        const float angle = arc.facing - arc.half_angle + arc.half_angle * 2.f * t;
-        const glm::vec2 current {
-          center.x + std::cos(angle) * arc.radius,
-          center.y + std::sin(angle) * arc.radius,
-        };
-        if (i > 0) {
-          gizmos->line(
-            previous,
-            current,
-            { color.r * 1.8f, color.g * 1.55f, color.b * 1.2f, color.a }
-          );
-          if (i % 2 == 0) {
-            gizmos->line(
-              { previous.x, previous.y + 0.07f },
-              { current.x, current.y + 0.07f },
-              { color.r, color.g, color.b, color.a * 0.3f }
-            );
+      const glm::vec2 center = render_from_logic(arc.center);
+      const float r = arc.radius * kWorldScale;
+      const float render_facing = -arc.facing;
+
+      auto outer = hierro::Shape2d::arc(
+        r,
+        std::max(6.f, r * 0.14f) * alpha + 2.f,
+        render_facing - arc.half_angle,
+        arc.half_angle * 2.f,
+        { arc.color.r * 1.35f, arc.color.g * 1.35f, arc.color.b * 1.35f, arc.color.a * alpha * 0.45f }
+      );
+      outer.z_order = 43.f;
+      outer.blend = hierro::BlendMode::eAlpha;
+      queue->items.push_back(hierro::Shape2dItem { outer, hierro::Transform2d { .position = center } });
+
+      auto inner = hierro::Shape2d::arc(
+        r * 0.96f,
+        std::max(2.f, r * 0.045f) * alpha + 0.8f,
+        render_facing - arc.half_angle * 0.92f,
+        arc.half_angle * 1.84f,
+        { 1.95f, 1.95f, 1.85f, arc.color.a * alpha * 0.92f }
+      );
+      inner.z_order = 43.1f;
+      inner.blend = hierro::BlendMode::eAlpha;
+      queue->items.push_back(hierro::Shape2dItem { inner, hierro::Transform2d { .position = center } });
+    }
+  }
+
+  for (auto& spark : effects->sparks) {
+    spark.life -= dt;
+    spark.velocity.y += spark.gravity * dt;
+    spark.velocity *= std::max(0.f, 1.f - 1.6f * dt);
+    spark.position += spark.velocity * dt;
+    if (queue && spark.life > 0.f) {
+      const float alpha = clampf(spark.life / spark.max_life, 0.f, 1.f);
+      const glm::vec2 pos = render_from_logic(spark.position);
+      const glm::vec2 vel_px { spark.velocity.x * kWorldScale, -spark.velocity.y * kWorldScale };
+      const float speed = std::sqrt(length_squared(vel_px));
+
+      if (speed > 28.f) {
+        const glm::vec2 dir = vel_px / speed;
+        const float streak = std::min(speed * 0.045f, 18.f) * (0.4f + 0.6f * alpha);
+        const glm::vec2 tail = pos - dir * streak;
+        auto seg = hierro::Shape2d::capsule(
+          tail,
+          pos,
+          std::max(1.2f, spark.radius * 1.35f * alpha),
+          { spark.color.r * 1.35f, spark.color.g * 1.35f, spark.color.b * 1.35f, spark.color.a * alpha * 0.88f }
+        );
+        seg.z_order = 44.f;
+        seg.blend = hierro::BlendMode::eAlpha;
+        queue->items.push_back(
+          hierro::Shape2dItem {
+            seg,
+            hierro::Transform2d { .position = (tail + pos) * 0.5f, .rotation = std::atan2(dir.y, dir.x) },
           }
-        }
-        previous = current;
+        );
+      }
+
+      if (auto* glows = world.try_resource<AdditiveGlowQueue>(); glows) {
+        const float glow_scale = spark.color.a * alpha * 0.28f;
+        glows->push(
+          pos,
+          std::max(4.f, spark.radius * 5.f * alpha),
+          { spark.color.r * glow_scale, spark.color.g * glow_scale, spark.color.b * glow_scale },
+          2.4f
+        );
       }
     }
   }
@@ -977,6 +975,7 @@ void update_effects(hierro::World& world, float dt) {
   std::erase_if(effects->lines, [](const EffectLine& value) { return value.life <= 0.f; });
   std::erase_if(effects->rings, [](const EffectRing& value) { return value.life <= 0.f; });
   std::erase_if(effects->arcs, [](const EffectArc& value) { return value.life <= 0.f; });
+  std::erase_if(effects->sparks, [](const EffectSpark& value) { return value.life <= 0.f; });
 }
 
 } // namespace phantasmaria::game

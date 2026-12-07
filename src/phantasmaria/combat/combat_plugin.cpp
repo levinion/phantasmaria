@@ -3,11 +3,13 @@
 #include "phantasmaria/arena/arena_plugin.hpp"
 #include "phantasmaria/core/game_types.hpp"
 #include "phantasmaria/core/game_util.hpp"
+#include "phantasmaria/core/physics_util.hpp"
 
 #include <hierro/core/app.hpp>
 #include <hierro/core/input.hpp>
 #include <hierro/core/time.hpp>
 #include <hierro/core/world.hpp>
+#include <hierro/physics2d.hpp>
 #include <hierro/scene2d/components_2d.hpp>
 
 #include <algorithm>
@@ -18,47 +20,48 @@
 namespace phantasmaria {
 namespace {
 
-constexpr float kPlayerFlashDistance = 3.45f;
-constexpr float kPlayerFlashCost = 2.6f;
 constexpr float kPlayerSwordRange = 3.55f;
 constexpr float kPlayerParryWindow = 0.25f;
 
 void spawn_player(hierro::World& world) {
-  auto* assets = world.try_resource<ArenaAssets>();
-  if (!assets || !assets->player.valid()) {
-    return;
-  }
   if (game::find_player(world) != entt::null) {
     return;
   }
+  const glm::vec2 start_logic { -11.2f, -4.2f };
+  const glm::vec2 start_render = render_from_logic(start_logic);
   const auto entity = world.spawn(
-    Position2D { 0.f, 0.f },
+    Position2D { start_logic.x, start_logic.y },
     Velocity2D {},
     VisualScale { 1.f },
-    Facing2D { 0.f, false, 0.f },
+    Facing2D { 1.f, false, 0.f },
+    hierro::Transform2d { .position = start_render },
+    hierro::Velocity2d {},
+    hierro::RigidBody2d {
+      .type = hierro::BodyType2d::Dynamic,
+      .fixed_rotation = true,
+      .linear_damping = 0.25f,
+      .gravity_scale = 1.f,
+      .is_bullet = true,
+    },
+    hierro::Collider2d {
+      .shape = hierro::ColliderShape2d::capsule({ 0.f, -14.f }, { 0.f, 14.f }, 13.f),
+      .offset = { 0.f, 0.f },
+      .density = 1.f,
+      .friction = 0.15f,
+      .restitution = 0.f,
+      .is_sensor = false,
+      .category_bits = physics::kActorCategory,
+      .mask_bits = ~0ull,
+    },
+    PhysicsActorTag {},
     PlayerTag {},
     Player {},
     PlayerMana {},
     ManaWell { .intensity = 6.8f, .capture_radius = 5.2f },
     game::make_inventory()
   );
-  world.spawn(
-    Position2D { 0.f, 0.f },
-    hierro::Transform2d {},
-    hierro::Sprite {
-      .texture = assets->glow,
-      .size = { 2.3f, 2.3f },
-      .color = { 0.2f, 1.0f, 1.2f, 0.12f },
-      .z_order = 24.f,
-      .flip_y = true,
-      .blend = hierro::BlendMode::eAdditive,
-    },
-    Follow2D { .target = entity },
-    PlayerAuraTag {},
-    RenderOffset2D { .height = 0.18f }
-  );
+  (void)entity;
 }
-
 
 void tick_player_timers(hierro::World& world) {
   auto* time = world.try_resource<hierro::Time>();
@@ -78,9 +81,21 @@ void tick_player_timers(hierro::World& world) {
   }
   player->invulnerability = std::max(0.f, player->invulnerability - dt);
   player->flash_cooldown = std::max(0.f, player->flash_cooldown - dt);
+  player->warp_cooldown = std::max(0.f, player->warp_cooldown - dt);
   player->sword_cooldown = std::max(0.f, player->sword_cooldown - dt);
   player->parry_timer = std::max(0.f, player->parry_timer - dt);
   player->low_mana_flash = std::max(0.f, player->low_mana_flash - dt);
+  player->mana_flash = std::max(0.f, player->mana_flash - dt);
+
+  // Smoothly open/close Arcane Sight when holding Space or actively chanting.
+  const auto* session = world.try_resource<ChantSession>();
+  const bool sight_wanted = (session && session->active) || player->space_hold_time >= 0.14f;
+  const float sight_target = sight_wanted ? 1.f : 0.f;
+  const float sight_rate = sight_wanted ? 8.5f : 3.4f;
+  player->mana_sight += (sight_target - player->mana_sight) * (1.f - std::exp(-sight_rate * dt));
+  if (player->mana_sight < 0.004f && !sight_wanted) {
+    player->mana_sight = 0.f;
+  }
   if (auto* facing = registry.try_get<Facing2D>(player_entity); facing) {
     facing->radians = player->facing;
   }
@@ -102,57 +117,6 @@ void tick_player_timers(hierro::World& world) {
   }
 }
 
-void flash_player(hierro::World& world, glm::vec2 direction) {
-  auto& registry = world.registry();
-  const auto player_entity = game::find_player(world);
-  if (player_entity == entt::null) {
-    return;
-  }
-  auto* player = registry.try_get<Player>(player_entity);
-  auto* position = registry.try_get<Position2D>(player_entity);
-  auto* velocity = registry.try_get<Velocity2D>(player_entity);
-  auto* mana = registry.try_get<PlayerMana>(player_entity);
-  if (!player || !position || !velocity || !mana || player->dead) {
-    return;
-  }
-  if (player->flash_cooldown > 0.f) {
-    return;
-  }
-  if (mana->available + 1e-3f < kPlayerFlashCost) {
-    player->low_mana_flash = 0.7f;
-    play_sfx(world, Sfx::Error, 0.4f);
-    return;
-  }
-  const auto normalized = game::safe_normalize(direction);
-  const glm::vec2 old_position { position->x, position->y };
-  position->x += normalized.x * kPlayerFlashDistance;
-  position->y += normalized.y * kPlayerFlashDistance;
-  game::clamp_to_arena(*position);
-  velocity->vx = 0.f;
-  velocity->vy = 0.f;
-  player->facing = std::atan2(normalized.y, normalized.x);
-  player->invulnerability = std::max(player->invulnerability, 0.15f);
-  player->flash_cooldown = 0.075f;
-  (void)game::consume_mana(world, old_position, 5.2f, kPlayerFlashCost);
-
-  const glm::vec2 landing { position->x, position->y };
-  for (int i = 0; i < 6; ++i) {
-    const float t = float(i) / 5.f;
-    const glm::vec2 point = old_position + (landing - old_position) * t;
-    game::add_line(
-      world,
-      { point.x, 0.9f + std::sin(t * 4.f) * 0.2f, point.y },
-      { point.x, 0.2f, point.y },
-      { 0.35f, 0.9f, 1.f, 0.55f },
-      0.22f + t * 0.12f
-    );
-  }
-  game::add_ring(world, old_position, 0.18f, 0.2f, 1.25f, { 0.4f, 0.95f, 1.f, 0.65f }, 0.24f);
-  game::add_ring(world, landing, 0.18f, 0.2f, 1.6f, { 0.65f, 1.f, 1.f, 0.7f }, 0.28f);
-  game::spawn_effect_burst(world, old_position, { 0.35f, 1.3f, 1.6f, 0.8f }, 18, 4.2f, 0.55f);
-  game::spawn_effect_burst(world, landing, { 1.4f, 0.4f, 1.6f, 0.8f }, 22, 5.2f, 0.6f);
-  play_sfx(world, Sfx::Flash, 0.55f);
-}
 
 void sword_attack(hierro::World& world) {
   auto& registry = world.registry();
@@ -207,13 +171,17 @@ void sword_attack(hierro::World& world) {
     targets.push_back(enemy_entity);
   }
   for (const auto enemy_entity : targets) {
-    game::damage_enemy(world, enemy_entity, 18.f + weapon.power * 8.f, true);
+    game::damage_enemy(world, enemy_entity, 22.f + weapon.power * 8.f, true);
     if (auto* enemy = registry.try_get<Enemy>(enemy_entity); enemy) {
-      enemy->stun = std::max(enemy->stun, 0.32f);
+      enemy->stun = std::max(enemy->stun, 0.36f);
     }
+    const auto& ep = registry.get<Position2D>(enemy_entity);
+    // Melee strikes carve pure Mana out of hostiles, fueling warps & spells!
+    game::burst_mana(world, ep.x, ep.y, 7, 0.08f, 4.2f, 1.4f);
+    player->mana_flash = std::max(player->mana_flash, 0.28f);
     game::add_ring(
       world,
-      { registry.get<Position2D>(enemy_entity).x, registry.get<Position2D>(enemy_entity).y },
+      { ep.x, ep.y },
       0.7f,
       0.2f,
       1.1f,
@@ -222,6 +190,7 @@ void sword_attack(hierro::World& world) {
     );
   }
   (void)game::damage_weapon(world, *inventory, inventory->active, 1.8f);
+  const glm::vec3 elem_col = game::element_color(weapon.element);
   game::add_arc(
     world,
     center,
@@ -229,23 +198,23 @@ void sword_attack(hierro::World& world) {
     facing,
     kPlayerSwordRange * 0.92f,
     glm::radians(74.f),
-    { 0.7f, 0.95f, 1.f, 0.85f },
+    { elem_col.r * 1.15f, elem_col.g * 1.15f, elem_col.b * 1.15f, 0.9f },
     0.16f
   );
   game::add_line(
     world,
     { center.x, 0.8f, center.y },
     { center.x + std::cos(facing) * 2.8f, 0.9f, center.y + std::sin(facing) * 2.8f },
-    { 0.8f, 1.f, 1.f, 0.75f },
-    0.16f
+    { elem_col.r * 1.2f, elem_col.g * 1.2f, elem_col.b * 1.2f, 0.78f },
+    0.14f
   );
   game::spawn_effect_burst(
     world,
     center + glm::vec2(std::cos(facing), std::sin(facing)) * 2.1f,
-    { 2.0f, 1.5f, 0.45f, 0.85f },
+    { elem_col.r * 1.65f, elem_col.g * 1.65f, elem_col.b * 1.65f, 0.9f },
     26,
-    5.5f,
-    0.6f
+    5.8f,
+    0.65f
   );
   play_sfx(world, Sfx::Sword, 0.62f);
   game::add_shake(world, 0.1f);
@@ -323,60 +292,90 @@ void process_player_actions(hierro::World& world) {
     }
   }
 
-  glm::vec2 flash_direction { 0.f, 0.f };
-  if (input->just_pressed(hierro::Key::W) || input->just_pressed(hierro::Key::Up)) {
-    flash_direction.y -= 1.f;
+  const bool left = input->pressed(hierro::Key::A) || input->pressed(hierro::Key::Left);
+  const bool right = input->pressed(hierro::Key::D) || input->pressed(hierro::Key::Right);
+  const float horizontal = (right ? 1.f : 0.f) - (left ? 1.f : 0.f);
+  const float current_vy = [&] {
+    if (auto* body_velocity = registry.try_get<hierro::Velocity2d>(player_entity);
+        body_velocity) {
+      return -body_velocity->linear.y / kWorldScale;
+    }
+    return 0.f;
+  }();
+  const float target_vx = horizontal * 5.2f;
+  if (horizontal != 0.f) {
+    player->facing = horizontal > 0.f ? 0.f : 3.14159265f;
   }
-  if (input->just_pressed(hierro::Key::S) || input->just_pressed(hierro::Key::Down)) {
-    flash_direction.y += 1.f;
+  physics::drive_velocity(
+    world,
+    player_entity,
+    { target_vx, current_vy },
+    1.35f,
+    780.f
+  );
+
+  if (
+    input->just_pressed(hierro::Key::W) || input->just_pressed(hierro::Key::Up)
+  ) {
+    player->jump_buffer = 0.12f;
   }
-  if (input->just_pressed(hierro::Key::A) || input->just_pressed(hierro::Key::Left)) {
-    flash_direction.x -= 1.f;
+  if (
+    player->jump_buffer > 0.f
+    && (player->grounded || player->coyote_time > 0.f || player->jump_count < 2)
+  ) {
+    const float jump_speed = player->jump_count == 0 ? 11.6f : 9.7f;
+    physics::jump(world, player_entity, jump_speed, 1.35f);
+    player->jump_count++;
+    player->grounded = false;
+    player->coyote_time = 0.f;
+    player->jump_buffer = 0.f;
+    play_sfx(world, Sfx::Flash, 0.28f);
   }
-  if (input->just_pressed(hierro::Key::D) || input->just_pressed(hierro::Key::Right)) {
-    flash_direction.x += 1.f;
-  }
-  if (game::length_squared(flash_direction) > 0.f) {
-    flash_player(world, flash_direction);
+  if (
+    !player->grounded && (input->just_pressed(hierro::Key::S) || input->just_pressed(hierro::Key::Down))
+  ) {
+    physics::drive_velocity(
+      world,
+      player_entity,
+      { target_vx, current_vy - 8.f },
+      1.35f,
+      640.f
+    );
   }
 
+  // Tap Space (< 0.16s): crisp blade slash. Hold Space (>= 0.16s): Arcane Sight + Chant
+  // (handled in ChantPlugin, which sets space_chant_triggered = true).
+  auto* time = world.try_resource<hierro::Time>();
+  const float dt = time ? std::max(time->delta_seconds, 0.f) : 0.f;
+  const bool space_down = input->pressed(hierro::Key::Space);
   if (input->just_pressed(hierro::Key::Space)) {
-    sword_attack(world);
+    player->space_hold_time = 0.f;
+    player->space_chant_triggered = false;
   }
+  if (space_down) {
+    player->space_hold_time += dt;
+  } else if (player->space_was_down) {
+    if (!player->space_chant_triggered && player->space_hold_time < 0.18f) {
+      sword_attack(world);
+    }
+    player->space_hold_time = 0.f;
+    player->space_chant_triggered = false;
+  }
+  player->space_was_down = space_down;
   if (
     input->just_pressed(hierro::Key::LeftShift)
     || input->just_pressed(hierro::Key::RightShift)
   ) {
     start_parry(world);
+    const float dash = horizontal == 0.f ? (std::cos(player->facing) >= 0.f ? 1.f : -1.f)
+                                            : horizontal;
+    physics::drive_velocity(world, player_entity, { dash * 11.f, current_vy }, 1.35f, 900.f);
+    player->dash_timer = 0.18f;
+    play_sfx(world, Sfx::Flash, 0.38f);
   }
 }
 
 
-void update_enemy_visual(hierro::World& world, entt::entity entity, const Enemy& enemy) {
-  auto* sprite = world.registry().try_get<hierro::Sprite>(entity);
-  if (!sprite) {
-    return;
-  }
-  if (enemy.kind == EnemyKind::Striker) {
-    if (enemy.state == EnemyState::Windup) {
-      sprite->color = { 2.4f, 0.62f, 0.16f, 1.f };
-    } else if (enemy.state == EnemyState::Dash) {
-      sprite->color = { 1.8f, 0.35f, 0.10f, 1.f };
-    } else if (enemy.state == EnemyState::Stunned) {
-      sprite->color = { 1.0f, 0.9f, 1.15f, 1.f };
-    } else {
-      sprite->color = { 1.f, 1.f, 1.f, 1.f };
-    }
-  } else {
-    if (enemy.state == EnemyState::Cast) {
-      sprite->color = { 2.2f, 0.5f, 2.8f, 1.f };
-    } else if (enemy.state == EnemyState::Stunned) {
-      sprite->color = { 1.0f, 0.75f, 1.2f, 1.f };
-    } else {
-      sprite->color = { 1.f, 0.95f, 1.15f, 1.f };
-    }
-  }
-}
 
 void cast_enemy_spell(hierro::World& world, entt::entity caster, const Enemy& enemy, int wave) {
   auto& registry = world.registry();
@@ -412,36 +411,6 @@ void cast_enemy_spell(hierro::World& world, entt::entity caster, const Enemy& en
   play_sfx(world, Sfx::SpellHit, 0.4f);
 }
 
-void separate_enemies(hierro::World& world) {
-  auto& registry = world.registry();
-  auto view = registry.view<Enemy, Position2D>();
-  std::vector<entt::entity> entities;
-  for (const auto entity : view) {
-    if (!registry.get<Enemy>(entity).dead) {
-      entities.push_back(entity);
-    }
-  }
-  for (std::size_t i = 0; i < entities.size(); ++i) {
-    auto& a = registry.get<Position2D>(entities[i]);
-    for (std::size_t j = i + 1; j < entities.size(); ++j) {
-      auto& b = registry.get<Position2D>(entities[j]);
-      glm::vec2 delta { b.x - a.x, b.y - a.y };
-      const float distance_sq = game::length_squared(delta);
-      constexpr float min_distance = 1.25f;
-      if (distance_sq > min_distance * min_distance || distance_sq < 1e-6f) {
-        continue;
-      }
-      const float distance = std::sqrt(distance_sq);
-      const glm::vec2 push = delta / distance * (min_distance - distance) * 0.5f;
-      a.x -= push.x;
-      a.y -= push.y;
-      b.x += push.x;
-      b.y += push.y;
-    }
-    game::clamp_to_arena(a, 1.f);
-  }
-}
-
 void step_enemy_ai(hierro::World& world) {
   auto* time = world.try_resource<hierro::Time>();
   auto* wave = world.try_resource<WaveState>();
@@ -460,89 +429,57 @@ void step_enemy_ai(hierro::World& world) {
   }
   const float dt = std::max(time->delta_seconds, 0.f);
   const int wave_number = wave ? wave->wave : 1;
-
-  // Snapshot the enemies: spawning a caster projectile adds components to the
-  // shared Position2D/Velocity2D/Facing2D pools and must not invalidate the
-  // entity iteration set. Position values are kept locally and committed after
-  // any possible structural change.
   std::vector<entt::entity> enemies;
   for (const auto entity : registry.view<Enemy>()) {
     enemies.push_back(entity);
   }
   for (const auto entity : enemies) {
     auto* enemy_ptr = registry.try_get<Enemy>(entity);
-    auto* position_ptr = registry.try_get<Position2D>(entity);
-    auto* velocity_ptr = registry.try_get<Velocity2D>(entity);
-    auto* facing_ptr = registry.try_get<Facing2D>(entity);
-    if (!enemy_ptr || !position_ptr || !velocity_ptr || !facing_ptr) {
+    auto* position = registry.try_get<Position2D>(entity);
+    auto* facing = registry.try_get<Facing2D>(entity);
+    if (!enemy_ptr || !position || !facing) {
       continue;
     }
     Enemy& enemy = *enemy_ptr;
     if (enemy.dead) {
       continue;
     }
-    glm::vec2 position { position_ptr->x, position_ptr->y };
-    glm::vec2 velocity { velocity_ptr->vx, velocity_ptr->vy };
-    float facing_radians = facing_ptr->radians;
-    const auto commit = [&] {
-      auto* final_position = registry.try_get<Position2D>(entity);
-      auto* final_velocity = registry.try_get<Velocity2D>(entity);
-      auto* final_facing = registry.try_get<Facing2D>(entity);
-      if (final_position) {
-        final_position->x = position.x;
-        final_position->y = position.y;
-      }
-      if (final_velocity) {
-        final_velocity->vx = velocity.x;
-        final_velocity->vy = velocity.y;
-      }
-      if (final_facing) {
-        final_facing->radians = facing_radians;
-      }
-    };
-
-    if (enemy.stun > 0.f) {
-      enemy.stun = std::max(0.f, enemy.stun - dt);
-      enemy.state = EnemyState::Stunned;
-      velocity = {};
-      commit();
-      update_enemy_visual(world, entity, enemy);
-      if (enemy.stun <= 0.f) {
-        enemy.state = EnemyState::Approach;
-        enemy.timer = 0.f;
-      }
-      continue;
-    }
-
     const glm::vec2 to_player {
-      player_position->x - position.x,
-      player_position->y - position.y,
+      player_position->x - position->x,
+      player_position->y - position->y,
     };
     const float distance = std::sqrt(game::length_squared(to_player));
     const glm::vec2 direction = game::safe_normalize(to_player);
     enemy.facing = std::atan2(direction.y, direction.x);
-    facing_radians = enemy.facing;
+    facing->radians = enemy.facing;
+    float desired_x = 0.f;
+    float desired_y = 0.f;
+    float mass = 1.45f;
 
-    if (enemy.kind == EnemyKind::Striker) {
+    if (enemy.stun > 0.f) {
+      enemy.stun = std::max(0.f, enemy.stun - dt);
+      enemy.state = EnemyState::Stunned;
+      if (enemy.stun <= 0.f) {
+        enemy.state = EnemyState::Approach;
+        enemy.timer = 0.f;
+      }
+    } else if (enemy.kind == EnemyKind::Striker) {
       switch (enemy.state) {
         case EnemyState::Approach: {
-          if (distance > 2.15f) {
-            velocity = direction * enemy.speed;
-            position += velocity * dt;
-          } else {
-            velocity = {};
+          if (distance > 2.65f) {
+            desired_x = direction.x * enemy.speed;
+          } else if (std::abs(to_player.y) < 2.2f) {
             enemy.state = EnemyState::Windup;
-            enemy.timer = 0.72f;
+            enemy.timer = 0.58f;
           }
           break;
         }
         case EnemyState::Windup: {
           enemy.timer -= dt;
-          velocity = {};
           if (enemy.timer <= 0.f) {
             enemy.state = EnemyState::Dash;
-            enemy.timer = 0.33f;
-            enemy.dash_direction = direction;
+            enemy.timer = 0.32f;
+            enemy.dash_direction = { direction.x >= 0.f ? 1.f : -1.f, 0.f };
             enemy.dash_hit = false;
             play_sfx(world, Sfx::Sword, 0.22f);
           }
@@ -550,25 +487,23 @@ void step_enemy_ai(hierro::World& world) {
         }
         case EnemyState::Dash: {
           enemy.timer -= dt;
-          velocity = enemy.dash_direction * 11.5f;
-          position += velocity * dt;
-          const float after_move = std::sqrt(game::length_squared(
-            { player_position->x - position.x, player_position->y - position.y }
-          ));
-          if (!enemy.dash_hit && after_move < 1.25f) {
+          desired_x = enemy.dash_direction.x * 11.2f;
+          if (!enemy.dash_hit && distance < 1.5f) {
             enemy.dash_hit = true;
             game::damage_player(world, 13.f + float(wave_number) * 1.4f, false, entity);
+            if (auto* stats = registry.try_get<Player>(player_entity); stats && stats->parry_timer > 0.f) {
+              enemy.state = EnemyState::Stunned;
+              enemy.stun = 2.4f;
+            }
           }
-          if (enemy.state != EnemyState::Stunned && enemy.timer <= 0.f) {
+          if (enemy.timer <= 0.f && enemy.state == EnemyState::Dash) {
             enemy.state = EnemyState::Recover;
-            enemy.timer = 0.72f;
-            velocity = {};
+            enemy.timer = 0.65f;
           }
           break;
         }
         case EnemyState::Recover: {
           enemy.timer -= dt;
-          velocity = {};
           if (enemy.timer <= 0.f) {
             enemy.state = EnemyState::Approach;
           }
@@ -579,10 +514,13 @@ void step_enemy_ai(hierro::World& world) {
           break;
       }
     } else {
+      mass = 1.1f;
+      const float preferred_y = player_position->y + 3.2f;
+      const float dx = player_position->x - 7.2f * (player_position->x > position->x ? 1.f : -1.f) - position->x;
+      const float dy = preferred_y - position->y;
       switch (enemy.state) {
         case EnemyState::Cast: {
           enemy.cast_progress += dt / (1.55f + 0.11f * float(wave_number));
-          velocity = {};
           if (enemy.cast_progress >= 1.f) {
             cast_enemy_spell(world, entity, enemy, wave_number);
             enemy.state = EnemyState::Approach;
@@ -592,35 +530,27 @@ void step_enemy_ai(hierro::World& world) {
           }
           break;
         }
-        case EnemyState::Approach:
         default: {
           enemy.attack_cooldown = std::max(0.f, enemy.attack_cooldown - dt);
-          if (distance > 10.5f) {
-            velocity = direction * enemy.speed;
-            position += velocity * dt;
-          } else if (distance < 6.2f) {
-            velocity = -direction * enemy.speed;
-            position += velocity * dt;
-          } else {
-            const glm::vec2 strafe { -direction.y, direction.x };
-            velocity = strafe * enemy.speed * 0.38f;
-            position += velocity * dt;
-          }
-          if (enemy.attack_cooldown <= 0.f && distance < 22.f) {
+          desired_x = std::clamp(dx * 0.45f, -enemy.speed, enemy.speed);
+          desired_y = std::clamp(dy * 0.75f, -enemy.speed, enemy.speed);
+          if (enemy.attack_cooldown <= 0.f && distance < 20.f) {
             enemy.state = EnemyState::Cast;
             enemy.cast_progress = 0.f;
             enemy.cast_tier = 1 + ((wave_number >= 3 && game::rand01(world) < 0.55f) ? 1 : 0);
           }
-          break;
         }
       }
     }
-    position.x = game::clampf(position.x, -kArenaHalfX + 1.f, kArenaHalfX - 1.f);
-    position.y = game::clampf(position.y, -kArenaHalfZ + 1.f, kArenaHalfZ - 1.f);
-    commit();
-    update_enemy_visual(world, entity, enemy);
+    physics::drive_velocity(
+      world,
+      entity,
+      { desired_x, desired_y },
+      mass,
+      520.f
+    );
   }
-  separate_enemies(world);
+  physics::sync_logic_from_physics(world);
 }
 
 float spell_radius(const SpellProjectile& projectile) {

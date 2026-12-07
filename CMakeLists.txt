@@ -1,7 +1,7 @@
 # project
 cmake_minimum_required(VERSION 3.20)
 set(NAME "phantasmaria")
-set(VERSION 0.4.0)
+set(VERSION 0.5.0)
 project(${NAME} VERSION ${VERSION} LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -9,31 +9,32 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# A plain `cmake -B build` should produce a runnable binary. Hierro enables the
-# Vulkan validation layer only in non-NDEBUG builds; some local loaders do not
-# ship that layer, so default to Release unless the user asks otherwise.
+# RelWithDebInfo keeps iteration fast and useful while avoiding the Vulkan
+# validation layer on this machine. An explicit Release build trims all debug
+# tools through hierro's AUTO policy.
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
 endif()
 
-# Match hierro's exception-free build.
 add_compile_options(-fno-exceptions)
 
-# src
 file(GLOB_RECURSE SRC CONFIGURE_DEPENDS
   src/phantasmaria/*.c
   src/phantasmaria/*.cpp
 )
 add_executable(${NAME} ${SRC})
 
-if(CMAKE_BUILD_TYPE MATCHES 'Release')
-  set_property(TARGET ${NAME} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
-endif()
+# Deliberately no IPO/LTO in the default profile.
+set(HIERRO_ENABLE_LTO OFF CACHE BOOL "" FORCE)
+set(HIERRO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(HIERRO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(HIERRO_BUILD_SCENE OFF CACHE BOOL "" FORCE)
+set(HIERRO_BUILD_PHYSICS2D ON CACHE BOOL "" FORCE)
+set(HIERRO_BUILD_AUDIO ON CACHE BOOL "" FORCE)
+# HIERRO_BUILD_DEBUG_UI / HIERRO_DEBUG_TOOLS stay on AUTO.
 
-# Every module header sits next to its implementation under src/.
 target_include_directories(${NAME} PRIVATE src)
 
-# define version
 string(TOUPPER "${NAME}" UPPER_NAME)
 string(REPLACE "-" "_" UPPER_NAME ${UPPER_NAME})
 set(VERSION_MACRO_NAME "${UPPER_NAME}_PROJECT_VERSION")
@@ -44,16 +45,6 @@ target_compile_options(${NAME} PRIVATE -Wall -Wextra
 
 include(cmake/CPM.cmake)
 
-# hierro: prefer the sibling checkout, otherwise fetch from GitHub.
-set(HIERRO_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(HIERRO_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(HIERRO_BUILD_DEBUG_UI ON CACHE BOOL "" FORCE)
-set(HIERRO_BUILD_AUDIO ON CACHE BOOL "" FORCE)
-set(HIERRO_BUILD_SCENE OFF CACHE BOOL "" FORCE)
-
-# Local toolchain hint: the LunarG SDK installed under the user's home may not
-# be on PATH. Explicitly locate slangc so the embedded-shader build is
-# reproducible from a plain `cmake -B build`.
 if(NOT HIERRO_SLANGC_EXECUTABLE)
   find_program(
     PHANTASMARIA_SLANGC
@@ -75,9 +66,6 @@ else()
   CPMAddPackage("gh:levinion/hierro#main")
 endif()
 
-# The iridescent tower backdrop is a tiny custom 2D material shader. The helper
-# compiles descriptor-heap and bindless variants and embeds them into the
-# executable, so no .spv files need to be copied next to the binary.
 include(${HIERRO_ROOT_DIR}/cmake/HierroSlang.cmake)
 hierro_compile_slang(
   phantasmaria_tower_bg
@@ -85,21 +73,44 @@ hierro_compile_slang(
   ENTRIES vertMain fragMain
   TARGET ${NAME}
 )
+hierro_compile_slang(
+  phantasmaria_atmosphere_fg
+  SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/phantasmaria/arena/atmosphere_fg.slang
+  ENTRIES vertMain fragMain
+  TARGET ${NAME}
+)
+hierro_compile_slang(
+  phantasmaria_mana_field
+  SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/phantasmaria/mana/mana_field.slang
+  ENTRIES vertMain fragMain
+  TARGET ${NAME}
+)
+hierro_compile_slang(
+  phantasmaria_post_2d
+  SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/src/phantasmaria/arena/post_2d.slang
+  ENTRIES vertMain fragMain
+  TARGET ${NAME}
+)
 hierro_finalize_embedded_shaders(${NAME})
-# The anchor is INTERFACE-only on library targets; executables need it as a
-# direct source so the static registrar runs before the first pipeline.
 target_sources(${NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${NAME}_embedded_shaders.cpp)
 
-# Deliberately no hierro::scene / hierro::app: this is a pure 2D game.
 target_link_libraries(${NAME} PRIVATE
   hierro::core
   hierro::window
-  hierro
+  hierro::render
   hierro::scene2d
+  hierro::physics2d
   hierro::ui
-  hierro::debug
   hierro::audio
 )
+
+# Release builds skip hierro_debug entirely; RelWithDebInfo AOUto builds it.
+if(TARGET hierro::debug)
+  target_link_libraries(${NAME} PRIVATE hierro::debug)
+  target_compile_definitions(${NAME} PRIVATE PHANTASMARIA_HAS_DEBUG_UI=1)
+else()
+  target_compile_definitions(${NAME} PRIVATE PHANTASMARIA_HAS_DEBUG_UI=0)
+endif()
 
 if(APPLE)
   target_link_options(${NAME} PRIVATE -Wl,-no_warn_duplicate_libraries)
